@@ -57,7 +57,7 @@ const GOLDEN: &[([i32; 3], Kind, u64)] = &[
 #[test]
 fn golden_generator_version() {
     // Changing this means the hashes below were regenerated on purpose.
-    assert_eq!(GENERATOR_VERSION, 46);
+    assert_eq!(GENERATOR_VERSION, 47);
 }
 
 /// The hash of the Biome table's parsed content (`BiomeTable::content_hash`, #293): every row,
@@ -163,6 +163,7 @@ const PLANET_GOLDEN: &[([i32; 3], Kind, u64)] = &[
 /// Bricks of the places that [`places`] finds, by name: (name, hash). What each holds is checked
 /// as it is found (#512).
 /// Generator 42's new read of the ice (#562) moved the glacier's.
+/// The fill making the sea (#562, generator 45) moved the polar sea surface.
 #[rustfmt::skip]
 const PLACE_GOLDEN: &[(&str, u64)] = &[
     ("spawn surface", 0x92e2811cc2e0ee34),
@@ -191,7 +192,7 @@ const PLACE_GOLDEN: &[(&str, u64)] = &[
     ("deep ocean middle", 0xb812ab782d86a725),
     ("deep ocean floor", 0x70bb4875d508449a),
     ("shallow coast", 0x4985610184332ead),
-    ("polar sea surface", 0x25cc8bc81555c715),
+    ("polar sea surface", 0x0d8feef8c9828cd5),
     ("river", 0xf34cfb18b57d7db5),
     ("lake", 0xc33386037b24d3a1),
     ("cave mouth", 0x3c30267afa744736),
@@ -318,6 +319,8 @@ fn golden_region_hash() {
 /// ice Material (#392, generator 21): on the ground merged with #394's standing Formations, the
 /// polar sea's levels 4 and 8 and the Cold steppe's level 20 brick (whose box spans the polar sea's
 /// surface bricks) moved; level 0 and the rest did not.
+/// The fill making the sea (#562, generator 45) moved level 4 of the polar sea surface: the top
+/// coarse Voxel of a freezing sea is ice.
 #[rustfmt::skip]
 const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     // The core's edge at levels 2, 3 and 11: inside (core), across it (mixed) and outside (deep
@@ -361,7 +364,7 @@ const COARSE_PLACE_GOLDEN: &[(&str, usize, Kind, u64)] = &[
     ("ocean shallow floor", 20, Mixed, 0x1046f9337e4b25d8),
     ("ocean shallow floor", 24, Air, 0x6ab05ef9aa8b9b25),
     ("polar sea surface", 2, Mixed, 0x5629943d8f9faea5),
-    ("polar sea surface", 4, Mixed, 0xe610e86fd51acfcd),
+    ("polar sea surface", 4, Mixed, 0xd47761ea92e19991),
     ("polar sea surface", 6, Mixed, 0xce567653db558245),
     ("polar sea surface", 9, Mixed, 0xf0d63cb6df67c085),
     ("polar sea surface", 12, Mixed, 0xc71b43976025e64b),
@@ -828,7 +831,7 @@ fn is_plant(material: Option<brick_store::Material>) -> bool {
 /// Bricks over the tallest Plant of each box above, at levels 0, 2, 4 and 7 (all with shapes; the
 /// last level with them is `MAX_LEVEL`, 8):
 /// (mip level, brick, how many of its Voxels are Plant Materials, hash).
-/// The far canopy (#793, generator 46) moved level 7.
+/// The far canopy (#793, generator 47) moved level 7.
 #[rustfmt::skip]
 const PLANT_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
     (0, [179813, -166828, -52221], 106, 0xfe58ff4dab6591d1),

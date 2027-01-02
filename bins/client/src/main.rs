@@ -11,6 +11,7 @@ mod growth;
 mod intake;
 mod loader;
 mod mapbuild;
+mod pictures;
 mod priority;
 mod scene_worker;
 mod seed;
@@ -292,8 +293,9 @@ const DEFAULT_BIAS: f32 = 1.0;
 /// Voxel's size on screen grows with the distance, up to [`FAR_BIAS`].
 const FAR_FROM: f64 = 500.0 * VOXELS_PER_METRE;
 
-/// The far view's bias: the most output pixels one Voxel may cover past [`FAR_FROM`], on every PC (the
-/// owner's choice from pictures, #790). A near bias at or over it leaves the bands as they are.
+/// The far view's bias: the most output pixels one Voxel may cover past [`FAR_FROM`], on every PC
+/// (the owner's choice from pictures, #790). A near bias at or over it leaves the bands as they
+/// are.
 const FAR_BIAS: f64 = 2.0;
 
 /// The bands the client draws with at a near bias of `bias`.
@@ -1633,6 +1635,8 @@ struct App {
     server: Option<ServerHandle>,
     /// The Save writer for this Planet (#62), and the frame thread's saving costs.
     save: Option<save::Save>,
+    /// The saved picture of a Save that was left, while it is still being written (#831).
+    writing_picture: Option<pictures::Writing>,
     last_save_sync: Instant,
     save_costs: SaveFrameCosts,
     /// When the Planet was handed over, until the bands are first complete.
@@ -1862,6 +1866,7 @@ impl App {
             world: None,
             server: None,
             save: None,
+            writing_picture: None,
             last_save_sync: Instant::now(),
             save_costs: SaveFrameCosts::default(),
             filling_since: None,
@@ -2185,6 +2190,27 @@ impl App {
         }
     }
 
+    /// **The one way out of a Save** (#831): keeps the view as its newest saved picture and
+    /// closes it ([`pictures::leave`]). Closing the window and a change of Planet take it, and
+    /// "Save and quit" (#832) is to. A run without a Save (a flythrough) keeps no picture, and
+    /// neither does one that ends in an error: the older picture stays, as after a crash.
+    fn leave_save(&mut self) {
+        let began = Instant::now();
+        let folder = self.save.as_ref().and_then(save::Save::pictures_dir);
+        let picture = match (folder, &mut self.renderer) {
+            (Some(folder), Some(renderer)) if self.error.is_none() => {
+                renderer.capture().map(|view| pictures::Picture {
+                    view,
+                    folder,
+                    frame_thread: began.elapsed(),
+                })
+            }
+            _ => None,
+        };
+        let earlier = self.writing_picture.take();
+        self.writing_picture = pictures::leave(picture, earlier, || self.close_save());
+    }
+
     /// Stops the server, checkpoints the Save and closes its writer, reporting the measured costs
     /// (#62).
     fn close_save(&mut self) {
@@ -2252,7 +2278,13 @@ impl App {
             planet.seed,
             planet.radius_km()
         );
-        self.close_save();
+        // The same Planet is loaded again from its Save (a change of what makes the ground):
+        // the player has not left it.
+        if planet == self.planet {
+            self.close_save();
+        } else {
+            self.leave_save();
+        }
         self.planet = planet;
         self.planet_panel = PlanetPanel::of(planet);
         // The loader goes with the World, and the GPU maker after it: the new Planet's ground is
@@ -3372,8 +3404,13 @@ impl ApplicationHandler for App {
             eprintln!("{summary}");
         }
         // The server is stopped and checkpointed, and the Save writer flushed, on the way out
-        // (#62). The World is still here so the walking player's feet are what is saved.
-        self.close_save();
+        // (#62). The World is still here so the walking player's feet are what is saved. The
+        // renderer is still here for the saved picture (#831), which is on disk before the
+        // process ends.
+        self.leave_save();
+        if let Some(picture) = self.writing_picture.take() {
+            picture.finish();
+        }
         self.world = None;
         self.stop_gpu_maker();
         // Drop the renderer (and its surface) before the window it draws to.

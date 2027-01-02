@@ -87,6 +87,7 @@ use crate::biomes::{self, BiomeId, SNOW_DEPTH};
 use crate::caves::{self, Caves, Tube};
 use crate::cost::ExtraCost;
 use crate::detail::{self, Detail};
+use crate::fill;
 use crate::formation::{self, Carver, Effect, Formations, Kind};
 use crate::rivers::{self, Near};
 use crate::strata::{self, Strata};
@@ -248,7 +249,7 @@ impl Shape {
 
 /// Thickness of the ice on the top of polar seas, those whose Biome row has `sea_ice`, in Voxels:
 /// 60 cm.
-const ICE_THICKNESS: f64 = voxels(0.6) as f64;
+const ICE_THICKNESS: f64 = fill::ICE_THICKNESS as f64;
 
 /// An upper bound on how far a Voxel of a brick is from the middle of its Voxels: the Voxels are
 /// at their minimum corners, 0 to 7 from the brick's origin, so the true figure is
@@ -511,15 +512,17 @@ impl GroundBounds {
         }
         let shallow = sea + self.low - radius - SLACK;
         let deep = sea + self.high - radius + SLACK;
+        // The fill takes each Voxel's column from the points round it, so the Biomes over the
+        // brick do not say what it is made of. Its altitude is in whole numbers and may lie a
+        // little under the Voxel's own: there the sea is the fill's to say.
+        let filled = planet.fills_size(size);
+        let rounding = if filled { fill::ALT_ROUNDING } else { 0.0 };
         if deep <= 0.0
-            && radius >= sea + self.water.max(0.0)
+            && radius >= sea + self.water.max(0.0) + rounding
             && !planet.added_at(&self.adds, point, size)
         {
             return None;
         }
-        // The fill takes each Voxel's column from the points round it, so the Biomes over the
-        // brick do not say what it is made of.
-        let filled = planet.fills_size(size);
         if filled && shallow >= f64::from(STRATA_DEPTH) {
             return Some(DEEP_ROCK);
         }
@@ -1486,7 +1489,9 @@ impl Planet {
             let below = sea + fields.ice - radius;
             return self.glacier_voxel(point, size, below, fields.ice - height, fields.ice, cache);
         }
-        if depth <= 0.0 && radius >= sea && added.is_none() {
+        // Under the sea's level as the fill has it, where it has the Voxel.
+        let under_sea = filled.map_or(radius < sea, |voxel| voxel.alt < 0);
+        if depth <= 0.0 && !under_sea && added.is_none() {
             // Above the ground and the sea: air, or the water that a river or lake holds above
             // the ground, up to its surface.
             return (radius <= sea + relief.water).then_some(WATER);
@@ -1521,7 +1526,18 @@ impl Planet {
             return Some(column.material_added(shape.depth(point).max(0.0)));
         }
         if depth <= 0.0 {
-            // Below sea level: water, and ice on a polar sea.
+            // Below sea level: water, and ice on a polar sea. By the fill's rule where it has the
+            // Voxel, so that the sea is the same on both sides of a region it does not make.
+            if let Some(voxel) = filled {
+                let level = (size as u32).trailing_zeros();
+                let (rows, _) = self.fill_words();
+                return Some(Material(fill::over_ground(
+                    rows,
+                    level,
+                    voxel.column,
+                    voxel.alt,
+                )));
+            }
             let frozen =
                 radius >= sea - ICE_THICKNESS && biomes::table().get(column.biome()).sea_ice;
             return Some(if frozen { ICE } else { WATER });
@@ -1775,7 +1791,9 @@ impl Planet {
             // All above the ground: sky, or sea if it is below sea level, or the water of a river
             // or lake that is near; unless an added Formation is.
             if adds.is_empty() {
-                if (low >= 0.0 || near >= sea) && near > sea + river_water.max(ice) + SLACK {
+                if (low >= 0.0 || near >= sea + fill::ALT_ROUNDING)
+                    && near > sea + river_water.max(ice) + SLACK
+                {
                     return Brick::AIR;
                 }
                 // All water, unless it reaches the ice on a polar sea. A coarse brick near the
@@ -1783,17 +1801,12 @@ impl Planet {
                 // top of the sea, so leave it to `expose` (#392); at level 0 `margin` is 0 and
                 // the rule is unchanged.
                 let margin = samples.size - 1.0;
-                if far < sea
+                // The fill's altitude is in whole numbers and may lie a little off the
+                // Voxel's own, so each check at sea level leaves room for that.
+                if far + fill::ALT_ROUNDING < sea
                     && ice == f64::NEG_INFINITY
-                    && (far + margin < sea - ICE_THICKNESS
-                        || self
-                            .map
-                            .ground_over_sized(&corners, samples.size)
-                            .is_some_and(|set| {
-                                set.biomes()
-                                    .iter()
-                                    .all(|&id| !biomes::table().get(id).sea_ice)
-                            }))
+                    && (far + fill::ALT_ROUNDING + margin < sea - ICE_THICKNESS
+                        || self.no_sea_freezes_over(&corners, samples.size))
                 {
                     // The sea Plants (#531) are written into it afterwards.
                     return Brick::solid(WATER);
@@ -2327,8 +2340,8 @@ impl Planet {
     }
 
     /// Whether the Voxel at `point` keeps the Material that the fill's rules gave it, its own
-    /// coarse rule among them: it is ground, with no water through it, no ice over it and no
-    /// added Formation at its top.
+    /// coarse rules among them: it is ground or the sea, with no river through it, no Glacier's
+    /// ice over it and no added Formation at its top.
     fn keeps_fill(
         &self,
         point: [f64; 3],
@@ -2341,7 +2354,7 @@ impl Planet {
         let at = Some(voxel.place);
         let relief = self.shaped_at(point, radius, fields, size, cache, at);
         let height = fields.elevation + relief.0.offset;
-        if fill_fixed(height) <= voxel.alt || fields.ice > height {
+        if fields.ice > height {
             return false;
         }
         if cache
@@ -2722,7 +2735,9 @@ impl Planet {
         // under its top, since the lowest ground of the box is no higher than that: one column,
         // where the bounds over the whole box cost ten times as much (#544). Nearly every brick
         // that is not solid is told so here.
-        if far >= sea
+        // Room for the fill's altitude, which may lie a little off the Voxel's own.
+        let far_filled = far + fill::ALT_ROUNDING;
+        if far_filled >= sea
             && near > sea / 2.0
             && sea + self.height_in(low, high) + ROUNDING - far - SLACK <= 0.0
         {
@@ -2731,7 +2746,7 @@ impl Planet {
         let (lowest, highest) = self.ground_range(&corners, 1.0);
         // Wholly above the ground and below the sea: water, or ice on a polar sea, which are
         // solid, and no cave is there (the deep sea is most of the bricks that no ground proves).
-        if far < sea && sea + highest - near + SLACK <= 0.0 {
+        if far_filled < sea && sea + highest - near + SLACK <= 0.0 {
             return true;
         }
         let mut shallowest = sea + lowest - far - SLACK;
@@ -2762,6 +2777,19 @@ impl Planet {
                 1.0,
                 (shallowest, highest, f64::from(SEA_LEVEL)),
             )
+    }
+
+    /// Whether no sea can freeze over the box of `corners`, for Voxels `size` wide. Where the
+    /// fill makes them, each takes its Biome from the nearest of the fill's columns, which may
+    /// be up to two of those Voxels outside the box.
+    fn no_sea_freezes_over(&self, corners: &[[f64; 3]], size: f64) -> bool {
+        let around = self.fills_size(size).then(|| widened(corners, 2.0 * size));
+        let points = around.as_deref().unwrap_or(corners);
+        self.map.ground_over_sized(points, size).is_some_and(|set| {
+            set.biomes()
+                .iter()
+                .all(|&id| !biomes::table().get(id).sea_ice)
+        })
     }
 
     /// The height of the ground above sea level at the middle of the box from `low` to `high`,

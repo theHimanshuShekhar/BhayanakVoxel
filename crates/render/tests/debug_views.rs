@@ -6,7 +6,7 @@
 
 use brick_store::{BrickStore, Material, VoxelCoord};
 use materials::MaterialTable;
-use render::{Camera, DebugView, Image, Offscreen, Scene, ShadowWeight, Sun};
+use render::{Camera, DebugView, Image, Offscreen, Resolution, Scene, ShadowWeight, Sun};
 
 const STONE: Material = Material(1);
 /// Rock in `materials.toml`.
@@ -203,6 +203,39 @@ fn a_materials_voxels_differ_in_brightness_by_up_to_its_value_jitter() {
 fn a_material_without_jitter_is_one_flat_colour() {
     let glass = of_floor("clear glass", DebugView::Lit);
     assert!(all_pixels(&glass).all(|p| p == pixel(&glass, 0, 0)));
+}
+
+#[test]
+fn the_variation_fades_by_the_presented_pictures_height_in_both_views() {
+    // 4 m above flowers, traced at 32 lines. Presented at 32 lines, every patch is finer than half a
+    // pixel and the floor is one colour; presented at 1440 lines, it is near and all there (#791).
+    let camera = Camera::looking_at([0.5, 80.0, 0.5], [0.5, 0.0, 0.5]);
+    let spread = |lines: u32, reference: bool| {
+        let resolution = Resolution {
+            internal: (SIZE, SIZE),
+            output: (lines, lines),
+        };
+        let scene = floor_of(material_id("flowers"));
+        let mut gpu = Offscreen::with_resolution(resolution, &scene).unwrap();
+        gpu.use_legacy_light();
+        gpu.set_shadow_weight(ShadowWeight::CentreCosine);
+        let image = if reference {
+            gpu.render_reference(&camera, 64)
+        } else {
+            gpu.render(&camera)
+        };
+        let ratios: Vec<f64> = all_pixels(&image)
+            .map(|p| linear(p[1]) / linear(p[0]))
+            .collect();
+        let low = ratios.iter().copied().fold(f64::MAX, f64::min);
+        let high = ratios.iter().copied().fold(f64::MIN, f64::max);
+        high / low
+    };
+    for reference in [false, true] {
+        let (faded, whole) = (spread(SIZE, reference), spread(1440, reference));
+        assert!(faded < 1.1, "reference {reference}: {faded}");
+        assert!(whole > 1.5, "reference {reference}: {whole}");
+    }
 }
 
 #[test]

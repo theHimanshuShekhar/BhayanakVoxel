@@ -10,6 +10,7 @@ pub const DATA_VAR: &str = "BHAYANAK_DATA_DIR";
 const DIRECTORY: &str = "BhayanakVoxel";
 const SAVES: &str = "saves";
 const DATABASE: &str = "world.db";
+const PICTURES: &str = "pictures";
 
 /// The game's data folder, given the environment (`var` reads a variable): `BHAYANAK_DATA_DIR`
 /// if set, else the per-user data directory. `None` where there is no home to keep data in.
@@ -45,6 +46,12 @@ pub fn saves_root(data_dir: &Path) -> PathBuf {
 /// `meta`, never the folder.
 pub fn save_dir(data_dir: &Path, save_id: &str) -> PathBuf {
     saves_root(data_dir).join(save_id)
+}
+
+/// The folder of the saved pictures of the Save with `save_id`: `<data>/pictures/<id>`, outside the
+/// Save, so that no Backup or export of it takes them (see [`crate::pictures`]).
+pub fn pictures_dir(data_dir: &Path, save_id: &str) -> PathBuf {
+    data_dir.join(PICTURES).join(save_id)
 }
 
 /// The SQLite database of a Save: `<save dir>/world.db`.

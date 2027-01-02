@@ -78,17 +78,18 @@ pub fn take_flags(args: &mut Vec<String>) {
 }
 
 /// Whether the GPU makes the ground on this machine when neither the command line nor the player
-/// says (#562): **the one place of the default**. It is off on every PC until the last of the three
-/// merges of the GPU ground (the parts, then the fill with the game window, then the default on).
-/// That one turns it on for suitable PCs; the choice for a low-end PC is still open.
-pub fn default_for(_profile: &machine::Profile) -> bool {
-    false
+/// says (#562): **the one place of the default**. It does on every PC but a low-end one
+/// ([`machine::Profile::is_low_end`]), which stays on the processor because nobody has measured
+/// the GPU's ground there. Whether there is a GPU that can do it is not asked here: the maker
+/// finds that out, and the processor makes the ground where there is none.
+pub fn default_for(profile: &machine::Profile) -> bool {
+    !profile.is_low_end()
 }
 
 /// Whether the player may choose the GPU. **On** since ground made from tiles (#777) is in: before
 /// it, the GPU's ground and the processor's differed by a few Voxels where they met, which left
-/// thin gaps. `Automatic` still means the processor ([`default_for`]). Off would grey out the
-/// setting's "GPU", with [`GPU_NOT_READY`] under it.
+/// thin gaps. Off would grey out the setting's "GPU", with [`GPU_NOT_READY`] under it, and leave
+/// `Automatic` on the processor.
 pub const GPU_CHOICE_READY: bool = true;
 
 /// What the panel says while [`GPU_CHOICE_READY`] is off.
@@ -188,16 +189,15 @@ pub fn status(decision: Decision, maker: Option<&MakerState>, counts: RegionCoun
             "Processor: the GPU stopped working".to_string()
         }
         Some(MakerState::Running) => format!(
-            "GPU, {} regions; processor, {} (sea, water, caves and the farthest ground){said}",
+            "GPU, {} regions; processor, {} (rivers, lakes, caves and the farthest ground){said}",
             count(counts.made_outside),
             count(counts.made_here),
         ),
     }
 }
 
-const REASONS: [(NotPlain, &str); 8] = [
+const REASONS: [(NotPlain, &str); 7] = [
     (NotPlain::Deep, "deep"),
-    (NotPlain::Sea, "sea"),
     (NotPlain::Water, "water"),
     (NotPlain::Glacier, "glacier"),
     (NotPlain::Cave, "cave"),
@@ -359,6 +359,16 @@ impl FillSource<'_> {
     fn inside(&self, coord: BrickCoord) -> bool {
         (0..3).all(|a| (0..self.side).contains(&(coord.0[a] - self.core[a])))
     }
+
+    /// Whether some part of the brick of level 0 is at or under sea level.
+    fn reaches_sea(&self, coord: BrickCoord) -> bool {
+        let nearest = coord.0.map(|c| {
+            let low = f64::from(c) * 8.0;
+            0.0_f64.clamp(low, low + 8.0)
+        });
+        let sea = self.planet.sea_radius();
+        nearest.iter().map(|c| c * c).sum::<f64>() <= sea * sea
+    }
 }
 
 impl FillSource<'_> {
@@ -383,9 +393,10 @@ impl FillSource<'_> {
     }
 }
 
-/// At level 0 the fill itself says which bricks of the region are solid, and that the region has
-/// no water. Above it, those answers are about the Voxels of level 0 under a brick, which the fill
-/// did not make: the generator is asked, as for the CPU's bricks.
+/// At level 0 the fill itself says which bricks of the region are solid; its only water is the
+/// sea's, so a brick wholly over sea level has none. Above level 0, those answers are about the
+/// Voxels of level 0 under a brick, which the fill did not make: the generator is asked, as for
+/// the CPU's bricks.
 impl BrickSource for FillSource<'_> {
     fn brick(&self, level: usize, coord: BrickCoord) -> Brick {
         let mut brick = self.ground(level, coord);
@@ -433,9 +444,9 @@ impl BrickSource for FillSource<'_> {
         true
     }
 
-    // A region the fill makes has no water; beside it there may be some.
+    // The only water of the fill is the sea's: a brick of it wholly over sea level has none.
     fn water_in_reach(&self, level: usize, coord: BrickCoord) -> bool {
-        (level > 0 || (!self.inside(coord) && self.index(coord).is_none()))
+        (level > 0 || self.index(coord).is_none() || self.reaches_sea(coord))
             && self.planet.water_surface_in_reach(level, coord)
     }
 
@@ -444,7 +455,8 @@ impl BrickSource for FillSource<'_> {
     }
 
     fn clear_water(&self, level: usize, coord: BrickCoord) -> bool {
-        (level > 0 || !self.inside(coord)) && self.planet.clear_water(level, coord)
+        (level > 0 || !self.inside(coord) || self.reaches_sea(coord))
+            && self.planet.clear_water(level, coord)
     }
 
     fn water(&self, level: usize, coord: BrickCoord, brick: &Brick) -> Option<WaterEntry> {

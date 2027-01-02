@@ -7,7 +7,7 @@ Date: 2027-01-01. Machine: the icarus laptop (24 threads, AMD graphics in the pr
 **The GPU makes the ground of levels 0 to 5, also where vines grow. Levels 1 to 8 add 1% to 8% of
 the processor's time for brick making, and levels 6 to 8 are about none of that.** So levels 6 to 8
 stay on the processor: one region there also holds a GPU maker's thread for 0.3 to 0.8 s. No
-ground byte changed, so the generator version did not change. The GPU stays off by default.
+ground byte changed, so the generator version did not change. The GPU stayed off by default with this change (it is on by default since the third merge of #562).
 
 The first answer, further down, said that vines blocked almost every region from level 2 up.
 

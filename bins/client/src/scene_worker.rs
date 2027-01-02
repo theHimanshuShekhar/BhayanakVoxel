@@ -51,7 +51,7 @@ use sim::SharedStore;
 
 use crate::clock::Clock;
 use crate::intake::{self, Intake, MadeReady};
-use crate::loader::{Arrival, Loader, LoaderMemory, MAX_AHEAD, RegionCounts, Urgency};
+use crate::loader::{Arrival, Loader, LoaderMemory, MAX_AHEAD, RegionCounts, Urgency, out_of_view};
 
 /// The time this thread spends taking in bricks before it looks at what the frame thread has
 /// asked of it (a new camera, an Edit) and publishes what it has done.
@@ -189,6 +189,52 @@ const TABLES_EVERY: Duration = Duration::from_millis(250);
 
 /// The radii in metres of [`Stats::near_levels`] (#544).
 pub const LEVEL_RADII_M: [u16; 4] = [25, 50, 100, 400];
+
+/// The far ends in metres of the rings of [`Blocks`] (#562): the last ring is all beyond them.
+pub const BLOCK_RINGS_M: [u16; 3] = [100, 400, 1600];
+/// How often [`Blocks`] are looked at.
+const BLOCKS_EVERY: Duration = Duration::from_secs(10);
+
+/// How blocky the drawn ground in view looks (#562): for each ring of [`BLOCK_RINGS_M`], how
+/// many screen pixels the largest drawn Voxel covers, and the 95th percentile over the drawn
+/// bricks, at the standard output height and field of view.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Blocks {
+    /// Which look this is, from 1.
+    pub look: u32,
+    /// `(largest, 95th percentile)` in pixels, both 0 for a ring with nothing drawn.
+    pub rings: [(f32, f32); BLOCK_RINGS_M.len() + 1],
+}
+
+impl Blocks {
+    /// The `look`th look at `drawn` bricks: the level and the distance in Voxels of each.
+    fn of(look: u32, drawn: impl Iterator<Item = (usize, f64)>) -> Blocks {
+        // Pixels that one Voxel at a distance of one Voxel covers.
+        let pixels =
+            f64::from(render::lod::OUTPUT_HEIGHT) / (2.0 * (render::lod::VFOV / 2.0).tan());
+        let mut rings: [Vec<f32>; BLOCK_RINGS_M.len() + 1] = Default::default();
+        for (level, distance) in drawn {
+            let ring = BLOCK_RINGS_M
+                .iter()
+                .take_while(|&&m| distance >= f64::from(m) * VOXELS_PER_METRE)
+                .count();
+            // Nearer than a metre counts as a metre: a brick about the camera has no size.
+            let size = (1u64 << level) as f64 * pixels / distance.max(VOXELS_PER_METRE);
+            rings[ring].push(size as f32);
+        }
+        Blocks {
+            look,
+            rings: rings.map(|mut sizes| {
+                if sizes.is_empty() {
+                    return (0.0, 0.0);
+                }
+                let at = (sizes.len() - 1) * 95 / 100;
+                let (_, &mut p95, above) = sizes.select_nth_unstable_by(at, f32::total_cmp);
+                (above.iter().copied().fold(p95, f32::max), p95)
+            }),
+        }
+    }
+}
 
 /// Most bricks' children taken in at a time, between looks at the clock. How many a slice takes in
 /// at a time is what its time has left over what one costs, so a slice with room takes in many at
@@ -424,6 +470,12 @@ pub struct Stats {
     /// The last measurement of the near radius being looked at ([`SceneWorker::measure_near`], #544):
     /// the radius in metres, and whether every drawn brick within it is at its band's level.
     pub near_pass: Option<(u16, bool)>,
+    /// [`Stats::near_pass`] of the ground in the loader's view cone alone
+    /// ([`SceneWorker::measure_view`], #562).
+    pub view_pass: Option<(u16, bool)>,
+    /// How blocky the ground in view looked at the last look, about every ten seconds while
+    /// [`SceneWorker::measure_view`] is on (#562).
+    pub blocks: Option<Blocks>,
     /// How coarse the ground within each of [`LEVEL_RADII_M`] is, about once a second while
     /// [`SceneWorker::measure_near`] is on (#544): [`Selection::coarse_within`].
     pub near_levels: Option<[(u8, u32); 4]>,
@@ -672,6 +724,8 @@ impl Stats {
             && self.soft_misses == other.soft_misses
             && self.far_ring_pass == other.far_ring_pass
             && self.near_pass == other.near_pass
+            && self.view_pass == other.view_pass
+            && self.blocks == other.blocks
             && self.near_levels == other.near_levels
             && (self.rebanding > 0) == (other.rebanding > 0)
             && self.speed_releasing == other.speed_releasing
@@ -704,6 +758,8 @@ fn stats_of(scene: &Scene, loader: &Loader, slow: &Arc<Slow>, eviction: Eviction
         soft_misses_by_level: [0; LEVELS],
         far_ring_pass: None,
         near_pass: None,
+        view_pass: None,
+        blocks: None,
         near_levels: None,
         holes: scene.holes(),
         work: Done::default(),
@@ -926,6 +982,8 @@ struct Shared {
     measure_far_ring: AtomicU8,
     /// The radius in metres of [`SceneWorker::measure_near`] (0 is off).
     measure_near: AtomicU16,
+    /// The radius in metres of [`SceneWorker::measure_view`] (0 is off).
+    measure_view: AtomicU16,
     /// Whether the soft misses and the holes are counted at every publish, not a few times a second
     /// (see [`SceneWorker::count_exactly`]).
     count_exactly: AtomicBool,
@@ -1101,6 +1159,7 @@ impl SceneWorker {
             count_soft_misses: AtomicBool::new(false),
             measure_far_ring: AtomicU8::new(0),
             measure_near: AtomicU16::new(0),
+            measure_view: AtomicU16::new(0),
             count_exactly: AtomicBool::new(false),
             count_holes: AtomicBool::new(false),
             time_work: AtomicBool::new(false),
@@ -1176,6 +1235,11 @@ impl SceneWorker {
             counts: 0,
             far_ring_pass: None,
             near_pass: None,
+            view_pass: None,
+            view_radius: 0,
+            view_at: clock.now(),
+            blocks: None,
+            blocks_at: clock.now(),
             near_levels: None,
             levels_at: clock.now(),
             near_radius: 0,
@@ -1636,6 +1700,14 @@ impl SceneWorker {
             .store(metres.unwrap_or(0), Ordering::Relaxed);
     }
 
+    /// [`SceneWorker::measure_near`] of the ground in the loader's view cone alone
+    /// ([`Stats::view_pass`], #562), beside it: a diagnostic of `bench --load-near --look`.
+    pub fn measure_view(&self, metres: Option<u16>) {
+        self.shared
+            .measure_view
+            .store(metres.unwrap_or(0), Ordering::Relaxed);
+    }
+
     /// Has the thread look at every split brick for a hole every [`HOLES_EVERY`] (or not), and add
     /// the holes found to [`Done::holes_found`]: the sampled diagnostic of `client flythrough`
     /// (and tests). The real-time bench does not use it: the scene counts holes incrementally at
@@ -2052,6 +2124,13 @@ struct Engine {
     near_pass: Option<(u16, bool)>,
     near_radius: u16,
     near_at: Instant,
+    /// The same for [`Stats::view_pass`] (#562).
+    view_pass: Option<(u16, bool)>,
+    view_radius: u16,
+    view_at: Instant,
+    /// The last [`Stats::blocks`] and when it was looked at.
+    blocks: Option<Blocks>,
+    blocks_at: Instant,
     /// The last [`Stats::near_levels`] and when it was looked at.
     near_levels: Option<[(u8, u32); 4]>,
     levels_at: Instant,
@@ -4004,6 +4083,39 @@ impl Engine {
             self.near_pass = Some((radius, pass));
         }
         stats.near_pass = self.near_pass;
+        let radius = self.shared.measure_view.load(Ordering::Relaxed);
+        if radius != self.view_radius {
+            self.view_radius = radius;
+            self.view_pass = None;
+        }
+        if radius > 0 && (self.view_pass.is_none() || self.clock.since(self.view_at) >= NEAR_EVERY)
+        {
+            self.view_at = self.clock.now();
+            let began = self.began();
+            let view = *self.shared.view.lock().expect("the frame thread panicked");
+            let pass = self.scene.far_ring_within_where(
+                0.0,
+                f64::from(radius) * VOXELS_PER_METRE,
+                0,
+                |camera, level, coord| !out_of_view(view, camera, level, coord),
+            );
+            self.spend(Part::FarRing, began);
+            self.view_pass = Some((radius, pass));
+        }
+        stats.view_pass = self.view_pass;
+        if radius > 0 && (self.blocks.is_none() || self.clock.since(self.blocks_at) >= BLOCKS_EVERY)
+        {
+            self.blocks_at = self.clock.now();
+            let view = *self.shared.view.lock().expect("the frame thread panicked");
+            let drawn = self
+                .scene
+                .drawn_in_cap()
+                .filter(|&(camera, (level, coord), _)| !out_of_view(view, camera, level, coord))
+                .map(|(_, (level, _), distance)| (level, distance));
+            let look = self.blocks.map_or(1, |b| b.look + 1);
+            self.blocks = Some(Blocks::of(look, drawn));
+        }
+        stats.blocks = self.blocks;
         if radius > 0 && self.clock.since(self.levels_at) >= Duration::from_secs(1) {
             self.levels_at = self.clock.now();
             let radii = LEVEL_RADII_M.map(|m| f64::from(m) * VOXELS_PER_METRE);
@@ -4103,6 +4215,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_blockiness_of_a_ring_is_its_largest_voxel_and_its_95th_percentile() {
+        let metres = |m: f64| m * VOXELS_PER_METRE;
+        // Twenty level 0 bricks at 10 m, one level 4 brick at 50 m, one level 6 brick at 2 km.
+        let drawn = std::iter::repeat_n((0, metres(10.0)), 20)
+            .chain([(4, metres(50.0)), (6, metres(2_000.0))]);
+        let blocks = Blocks::of(3, drawn);
+        let pixels =
+            f64::from(render::lod::OUTPUT_HEIGHT) / (2.0 * (render::lod::VFOV / 2.0).tan());
+        let size = |level: u32, m: f64| (f64::from(1u32 << level) * pixels / metres(m)) as f32;
+        assert_eq!(blocks.look, 3);
+        assert_eq!(
+            blocks.rings,
+            [
+                (size(4, 50.0), size(0, 10.0)),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (size(6, 2_000.0), size(6, 2_000.0)),
+            ]
+        );
     }
 
     #[test]
