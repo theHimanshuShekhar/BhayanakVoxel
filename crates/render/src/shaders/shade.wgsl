@@ -100,7 +100,7 @@ fn normals(@builtin(global_invocation_id) id: vec3<u32>) {
         if is_water(hit.material) {
             drawn = water_lighting_normal(hit);
         } else {
-            drawn = far_normal(hit, far_share_at(hit, hit.t), true);
+            drawn = far_normal(hit, far_share_at(hit, hit.t));
         }
         normal = vec4<f32>(drawn, 1.0);
     }

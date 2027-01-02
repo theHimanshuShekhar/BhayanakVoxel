@@ -9,17 +9,22 @@
 //   - Grass is Voxel shapes at levels 0 and 1, and paint from level 2 (planet-gen's blades). The
 //     shapes shade each other and the ground, and tilt its normal, so ground that has shapes is
 //     far darker than the painted ground past them, with a hard edge between.
-// So there, ground and grass are lit as the ground under them: by the cosine on its smooth normal,
-// with a ray that first rises over the ground's own steps, then turns to the sun, and passes
-// through the blades near its start. It comes in with distance, as level-0 Voxels get small on
-// screen, so near cubes and grass keep their shading. The level that happens to be drawn does not
-// change the share: else a block drawn too coarse while the world loads would keep dark faces beside
-// finer blocks that are lit, with an edge that follows the blocks.
+// So there, ground and grass are lit as the ground under them: by the cosine on its normal over a
+// wide area, with a ray that first rises over the ground's own steps, then turns to the sun, and
+// passes through the blades near its start. It comes in with distance, once level-0 Voxels are
+// small on screen, so near cubes and grass keep their shading. The level that happens to be drawn
+// does not change the share: else a block drawn too coarse while the world loads would keep dark
+// faces beside finer blocks that are lit, with an edge that follows the blocks.
+//
+// The normal is not `smooth_normal`'s. Its window of 5 Voxels is flat between two steps of a
+// gentle slope and tilted at each step, and at a low sun the cosine on it swings by half and more:
+// wavy dark and light lines along the slope. A plane fitted to the ground's height in columns some
+// Voxels apart has no such lines, and reads less.
 
 // How many output pixels a level-0 Voxel covers at the hit's distance: none of this at
 // `FAR_SUN_NONE` or more, all of it at `FAR_SUN_FULL` or fewer.
-const FAR_SUN_NONE = 6.0;
-const FAR_SUN_FULL = 2.0;
+const FAR_SUN_NONE = 2.0;
+const FAR_SUN_FULL = 1.0;
 // How high over the centre of the hit's Voxel the ray rises before it turns to the sun, in Voxels
 // of the hit's level.
 const FAR_SUN_LIFT = 2.0;
@@ -31,6 +36,18 @@ const FAR_SUN_OVER_GRASS = 9.0;
 const FAR_SUN_GRAZING = 0.1;
 // The most Voxels under a blade Voxel at which its ground is looked for.
 const FAR_SUN_BLADE_DEPTH = 8;
+// The most Voxels of ground over a hit for it still to be the ground's own: more, and it is the
+// side of a wall, a rock or a trunk, which keeps `smooth_normal`'s.
+const FAR_SUN_SIDE = 2;
+// The columns that the ground's plane is fitted to: one each side of the hit at each of these
+// offsets across the planet's up, in Voxels of the hit's level. The first three run mostly one way,
+// the others the other way. Off the axes, so that a staircase does not meet them all in one phase.
+const GROUND_PAIRS = array<vec2<i32>, 6>(
+    vec2<i32>(3, 1), vec2<i32>(7, -2), vec2<i32>(12, 1),
+    vec2<i32>(-1, 3), vec2<i32>(2, 7), vec2<i32>(-1, 12),
+);
+// What `column_top` returns where it finds no top.
+const NO_TOP = 0x7fffffff;
 
 // How far `landed`, the hit of `ray`, is from the camera, in level 0 Voxels.
 fn camera_distance(ray: Ray, landed: Hit) -> f32 {
@@ -57,74 +74,160 @@ fn far_sun_share(ray: Ray, hit: Hit) -> f32 {
     return far_share_at(hit, camera_distance(ray, hit));
 }
 
-// The Voxel of the ground under the blade Voxel `voxel` of `level`, going down along the unit
-// step `up`; `voxel` itself if none is near.
-fn ground_under(voxel: vec3<i32>, level: u32, up: vec3<i32>) -> vec3<i32> {
+// Whether a Voxel of `material` at `level` is ground: solid, and no blade and no leaf.
+fn is_ground(material: u32, level: u32) -> bool {
+    return material < AIR_MATERIAL && !is_blade(material, level)
+        && (is_ground_cover(material) || transmission(material) == 0.0);
+}
+
+// How many steps along the unit step `up` from `at` the top Voxel of the ground is (negative:
+// below), looked for up to `reach` steps away; NO_TOP if it is further. Only bricks of the cache's
+// level are read: past a level cut there is no top, and blades there are not taken for ground.
+fn column_top(at: vec3<i32>, up: vec3<i32>, level: u32, reach: i32, cache: ptr<function, BrickCache>) -> i32 {
+    var k = 0;
+    var step = 0;
+    for (var i = 0; i <= reach; i++) {
+        let ground = is_ground(material_at(at + up * k, cache), level);
+        if i == 0 {
+            step = select(-1, 1, ground);
+        } else if ground != (step > 0) {
+            return k - max(step, 0);
+        }
+        k += step;
+    }
+    return NO_TOP;
+}
+
+struct Ground {
+    // The normal of the plane fitted to the ground about the hit; `fitted` false where it has none.
+    normal: vec3<f32>,
+    fitted: bool,
+    // The ground's Voxel at or under the hit (the hit's own where none is near), and the unit step
+    // away from the planet's centre along the Voxels' axis nearest to it.
+    under: vec3<i32>,
+    up: vec3<i32>,
+}
+
+// The ground about the Voxel `voxel` of `level`: a plane fitted by least squares to the height of
+// the ground in columns round it (`GROUND_PAIRS`).
+fn ground_about(voxel: vec3<i32>, level: u32) -> Ground {
+    // The Planet's ground is drawn as columns along the axis nearest its up. The blades and the
+    // far ground are seen only so near the camera that its up is theirs.
+    let toward = frame.look_up.xyz;
+    let size = abs(toward);
+    var axis = 2u;
+    if size.x >= size.y && size.x >= size.z {
+        axis = 0u;
+    } else if size.y >= size.z {
+        axis = 1u;
+    }
+    let u = (axis + 1u) % 3u;
+    let v = (axis + 2u) % 3u;
+    var ground: Ground;
+    ground.normal = vec3<f32>(0.0);
+    ground.fitted = false;
+    ground.under = voxel;
+    ground.up = vec3<i32>(0);
+    ground.up[axis] = select(-1, 1, toward[axis] > 0.0);
     var cache = new_brick_cache();
     cache_at_level(&cache, level);
-    for (var k = 1; k <= FAR_SUN_BLADE_DEPTH; k++) {
-        let below = voxel - up * k;
-        let material = material_at(below, &cache);
-        if material != AIR_MATERIAL && !is_blade(material, level) {
-            return below;
+    // The sums of the fit, and which of the two ways has a pair.
+    var aa = 0.0;
+    var ab = 0.0;
+    var bb = 0.0;
+    var ah = 0.0;
+    var bh = 0.0;
+    var ways = vec2<bool>(false);
+    var first = NO_TOP;
+    // Turn 0 is the hit's own column; then two turns a pair.
+    for (var n = 0u; n < 13u; n++) {
+        var offset = vec2<i32>(0);
+        var pair = 0u;
+        var side = 1;
+        if n > 0u {
+            pair = (n - 1u) / 2u;
+            side = select(-1, 1, (n & 1u) == 1u);
+            offset = GROUND_PAIRS[pair];
+        }
+        // Where the column's top is if the ground lies level, which the search starts from.
+        let level_rise = i32(round(-(toward[u] * f32(offset.x) + toward[v] * f32(offset.y))
+            / max(size[axis], 0.5)));
+        var at = ground.under + ground.up * (side * level_rise);
+        at[u] += side * offset.x;
+        at[v] += side * offset.y;
+        var reach = FAR_SUN_BLADE_DEPTH;
+        if n > 0u {
+            reach = max(abs(offset.x), abs(offset.y)) + 3;
+        }
+        let top = column_top(at, ground.up, level, reach, &cache);
+        if n == 0u {
+            if top == NO_TOP || top > FAR_SUN_SIDE {
+                return ground;
+            }
+            ground.under = voxel + ground.up * top;
+        } else if side > 0 {
+            first = top;
+        } else if first != NO_TOP && top != NO_TOP {
+            let a = f32(offset.x);
+            let b = f32(offset.y);
+            let rise = f32(level_rise) + 0.5 * f32(first - top);
+            aa += a * a;
+            ab += a * b;
+            bb += b * b;
+            ah += a * rise;
+            bh += b * rise;
+            ways[pair / 3u] = true;
         }
     }
-    return voxel;
+    if !all(ways) {
+        return ground;
+    }
+    let det = aa * bb - ab * ab;
+    var normal = vec3<f32>(ground.up);
+    normal[u] = -(ah * bb - bh * ab) / det;
+    normal[v] = -(bh * aa - ah * ab) / det;
+    ground.normal = normalize(normal);
+    ground.fitted = true;
+    return ground;
 }
 
 // The normal of a hit that takes `part` of the smooth ground's light (`far_share_at`, which is 0
-// for a material that is not smooth): `shading_normal`, and where grass is shapes, the ground's
-// without the blades. The sun, the sky's light and ambient occlusion all take it. A blade has its
-// ground's, mixed with its own while it takes only a part and `with_own` asks for it: the bounce
-// light does not, which saves it a normal per such landing.
+// for a material that is not smooth): `shading_normal`, turned with distance into the ground's
+// normal over a wide area, without the blades. The sun, the sky's light and ambient occlusion all
+// take it. Where no plane can be fitted (the side of a wall or a rock, a level cut) it is
+// `smooth_normal`'s with the blades left out, on the ground under a blade.
 //
 // There is one `smooth_normal` call, with its arguments chosen first: each call is long to compile.
-fn far_normal(hit: Hit, part: f32, with_own: bool) -> vec3<f32> {
+fn far_normal(hit: Hit, part: f32) -> vec3<f32> {
     if frame.flags.x == 0u || !is_smooth(hit.material) {
         return hit.normal;
     }
-    // Whether the grass about the hit is shapes that the ground's normal leaves out.
-    let far = part > 0.0 && hit.level < BLADE_LEVELS;
-    let blade = far && is_blade(hit.material, hit.level);
     var voxel = hit.voxel >> vec3<u32>(hit.level);
     var face = hit.normal;
-    var weight = select(1.0, 1.0 - part, far);
-    if blade {
-        // Blades grow away from the planet's centre, and are drawn only so near the camera that its
-        // up is theirs. The ground's Voxels step along its longest axis.
-        let toward = frame.look_up.xyz;
-        let size = abs(toward);
-        var axis = 2u;
-        if size.x >= size.y && size.x >= size.z {
-            axis = 0u;
-        } else if size.y >= size.z {
-            axis = 1u;
+    var weight = 1.0;
+    var ground: Ground;
+    ground.fitted = false;
+    if part > 0.0 {
+        ground = ground_about(voxel, hit.level);
+        if ground.fitted {
+            if part >= 1.0 {
+                return ground.normal;
+            }
+        } else if is_blade(hit.material, hit.level) {
+            if part > 0.5 {
+                voxel = ground.under;
+                face = vec3<f32>(ground.up);
+                weight = 0.0;
+            }
+        } else if hit.level < BLADE_LEVELS {
+            weight = 1.0 - part;
         }
-        var up = vec3<i32>(0);
-        up[axis] = select(-1, 1, toward[axis] > 0.0);
-        voxel = ground_under(voxel, hit.level, up);
-        face = vec3<f32>(up);
     }
-    // A blade that takes only a part takes a second turn, for its own normal.
-    let mixed = with_own && blade && part < 1.0;
-    var ground = hit.normal;
-    var normal = hit.normal;
-    var turn = 0u;
-    loop {
-        normal = smooth_normal(voxel, face, hit.level, weight);
-        if !mixed || turn == 1u {
-            break;
-        }
-        turn = 1u;
-        ground = normal;
-        voxel = hit.voxel >> vec3<u32>(hit.level);
-        face = hit.normal;
-        weight = 1.0;
+    let own = smooth_normal(voxel, face, hit.level, weight);
+    if ground.fitted {
+        return normalize(mix(own, ground.normal, part));
     }
-    if mixed {
-        return normalize(mix(normal, ground, part));
-    }
-    return normal;
+    return own;
 }
 
 // How far along the smooth normal `normal` the sun ray of such a hit rises before it turns to the

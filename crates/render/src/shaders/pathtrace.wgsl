@@ -307,7 +307,7 @@ fn radiance(
             if is_water(hit.material) {
                 normal = water_lighting_normal(hit);
             } else {
-                normal = far_normal(hit, far_sun_share(ray, hit), true);
+                normal = far_normal(hit, far_sun_share(ray, hit));
             }
         }
         // lighting: Per-Voxel colour variation
@@ -397,8 +397,8 @@ fn radiance(
             water_first,
         );
         // Far ground and grass take the smooth surface's sun (sun.wgsl, #806). Past the first hit
-        // the surface is shaded with its face, so its smooth normal is found only for a face turned
-        // from the sun and for grass.
+        // the surface is shaded with its face; a face turned from the sun and grass take the sun on
+        // the planet's up there, as Primary's bounce light does (`gi_sun`).
         var sun_lobe = lobe;
         var smoothed = normal;
         let turned = dot(hit.normal, to_sun) <= 0.0;
@@ -406,7 +406,7 @@ fn radiance(
         let part = far_sun_share(ray, hit);
         if part > 0.0 {
             if depth > 0u && (turned || is_ground_cover(hit.material)) {
-                smoothed = far_normal(hit, part, true);
+                smoothed = frame.look_up.xyz;
             }
             sun_lobe = mix(lobe, max(dot(smoothed, to_sun), 0.0), part);
         }

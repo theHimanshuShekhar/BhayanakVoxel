@@ -160,13 +160,14 @@ fn gi_sun(ray: Ray, hit: Hit, u: vec2<f32>) -> vec3<f32> {
         lobe = 0.0;
     }
     var lift = hit.normal;
-    // Far ground and grass take the smooth surface's sun (sun.wgsl, #806). A landing's smooth
-    // normal is found only for a face turned from the sun and for grass.
+    // Far ground and grass take the smooth surface's sun (sun.wgsl, #806). A bounce's landing
+    // needs no exact normal: a face turned from the sun and grass take the planet's up, which
+    // reads nothing. The ray still finds what is in the way.
     // lighting: Sun and shadows
     let part = far_sun_share(ray, hit);
     if part > 0.0 {
         if turned || is_ground_cover(hit.material) {
-            lift = far_normal(hit, part, false);
+            lift = frame.look_up.xyz;
             lobe = mix(lobe, max(dot(lift, to_sun), 0.0), part);
         }
     }
