@@ -210,6 +210,26 @@ A terrain or generator PR that moves the Spawn or the land around it reads the s
 - **Scores:** lower is better. A clip has flicker, FLIP against the Reference at five moments, and settle time in milliseconds after a dig, a lamp or a clock jump. A clip's References are shown with the clip's own exposure at that moment, and the settle time is that of the light before the exposure, because the game's exposure takes seconds to follow a sudden change. GPU times are only meaningful on a machine with nothing else running.
 - **A moving block** changes Voxels as it crosses, because the renderer draws no moving body.
 
+### Kept References, and a run that can be stopped
+
+A Reference takes most of a run's time. Each one is kept as soon as it is drawn, so a stopped run loses only the one it was drawing.
+
+- **`--references DIR`**: the folder of kept References (default `RUN/references`). Give the same folder to later runs, and to runs with another `--out`, to use them again. The run prints `Reference: from the store` or `Reference: drawn, N s`.
+- **`--references-only N`**: draws at most N missing References of the picked stills and clips, and no pictures and no scores. It prints how many are still missing, and exits with code 0 when none are and with code 3 when some are. `0` only counts them. Each still and clip is still built, and a clip is played up to its moments, so use `--only` to pick a few.
+- **`--resume`**: leaves out the stills and clips that `--out` already holds finished from the same inputs (the same build of the client, flags and list entries; the marks are in `RUN/resume/`).
+
+Two commands do a run in steps. Repeat the first until it exits with code 0, then run the second:
+
+```
+client lookdev --out RUN --test-set --only dig-a-wall,cave-walk --references-only 1
+client lookdev --out RUN --test-set --only dig-a-wall,cave-walk --resume
+```
+
+- **An entry** is `NAME.ref` (the Reference's mean before exposure and tone mapping, 8 bytes a pixel: 29.5 MB at 2560x1440) and `NAME.json` (what it was drawn from, and the data's length and checksum). The whole set has 65 entries, about 1.9 GB. Nothing deletes an entry. A damaged or short one is reported and drawn again. A file ending in `.tmp-N` is what a stopped run left; it may be removed.
+- **An entry is used only if all of this is the same:** the still or the clip and frame, the scene or place, the camera, the size and the samples, the sun, Moon and time, the hashes of the Voxels and the water, the generator's version (a place of the Planet), the level-of-detail radius, the Material table, the Reference's shader sources, the GPU and its driver.
+- **What draws them again:** a change to the Reference's shaders, which include the parts that Primary shares (`common.wgsl`, `trace.wgsl`, `sky.wgsl` and the files joined to them), and a new GPU driver. A change to Primary's own shading, the light cache, the denoiser, the upscaler or the display transform does not.
+- **A normal run with every Reference kept** still plays each clip twice: the second time draws no samples, but brings the view to each moment to take the clip's exposure there.
+
 ## The look-dev tour
 
 `client lookdev --tour --out DIR` (#288) is the yardstick of the terrain build (`docs/terrain.md`, "The look-dev tour"). It is not a `client bench` mode: nothing in it gates, and nothing but its own time is measured. Every ticket that changes generation posts its sheet from the 4090.

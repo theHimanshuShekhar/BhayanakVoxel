@@ -6,6 +6,8 @@
 //! - `RUN/run.json`: what the run is of and which stills and clips it holds.
 //! - `RUN/stills/<name>/`: `primary.png`, `reference.png`, `scores.json`.
 //! - `RUN/clips/<name>/`: `clip.mp4` (with ffmpeg on PATH), `frames/`, `reference/`, `scores.json`.
+//! - `RUN/references/`: the kept References ([`store`]), unless `--references` names another folder.
+//! - `RUN/resume/`: what each finished still and clip was drawn from, for `--resume`.
 //!
 //! The layout is read by the A and B page, so it does not change without it. For all scores lower
 //! is better. It is test tooling: nothing here changes what the game draws.
@@ -13,18 +15,20 @@
 mod clips;
 mod metrics;
 mod output;
+mod store;
 
 use std::collections::BTreeMap;
 use std::error::Error;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use planet_gen::planet::Planet;
 use planet_gen::world_map::{TEST_MAP_SIZE, TEST_RADIUS, WorldMap};
 use render::daylight::SkyFit;
-use render::{DaySky, LocalFrame, Offscreen, Resolution};
+use render::{Camera, DaySky, Image, LocalFrame, Offscreen, ReferenceExposure, Resolution};
 use serde::Deserialize;
 
 use self::output::{Run, Sheet, Writer};
+use self::store::{Facts, References};
 use super::at::{self, Shot};
 use super::close;
 use super::run::{CAVE_SPP_FACTOR, Options};
@@ -61,6 +65,12 @@ pub struct Request {
     pub frames: Option<u32>,
     /// A clip list in place of the shipped one. `--shots` gives a still list.
     pub clips: Option<PathBuf>,
+    /// The folder of kept References, in place of `RUN/references`.
+    pub references: Option<PathBuf>,
+    /// Draw at most this many missing References, and nothing else.
+    pub references_only: Option<u32>,
+    /// Leave out what the run folder already holds finished from the same inputs.
+    pub resume: bool,
 }
 
 impl Request {
@@ -84,6 +94,14 @@ impl Request {
                 self.frames = Some(n);
             }
             "--clips" => self.clips = Some(value("a file")?.into()),
+            "--references" => self.references = Some(value("a folder")?.into()),
+            "--references-only" => {
+                let n = value("a count")?
+                    .parse()
+                    .map_err(|_| "--references-only is a count")?;
+                self.references_only = Some(n);
+            }
+            "--resume" => self.resume = true,
             _ => return Ok(false),
         }
         Ok(true)
@@ -91,7 +109,13 @@ impl Request {
 
     /// Whether a flag that only means something with `--test-set` was given.
     pub fn is_refined(&self) -> bool {
-        self.small || self.label.is_some() || self.frames.is_some() || self.clips.is_some()
+        self.small
+            || self.label.is_some()
+            || self.frames.is_some()
+            || self.clips.is_some()
+            || self.references.is_some()
+            || self.references_only.is_some()
+            || self.resume
     }
 }
 
@@ -241,23 +265,112 @@ pub(super) fn scene_gpu(
     Ok(gpu)
 }
 
-/// Draws one still and scores it.
+/// What each finished still and clip of a run folder was drawn from, for `--resume`.
+struct Marks {
+    dir: PathBuf,
+    /// What every mark starts with: this build of the client and the flags that change a picture.
+    common: String,
+    resume: bool,
+}
+
+impl Marks {
+    fn new(options: &Options) -> Result<Self, Box<dyn Error>> {
+        // A rebuilt client may draw another picture.
+        let exe = std::fs::metadata(std::env::current_exe()?)?;
+        Ok(Self {
+            dir: options.out.join("resume"),
+            common: format!(
+                "client {} {:?}\n{:?}\nspp {} frames {:?}\n",
+                exe.len(),
+                exe.modified()?,
+                Settings::of(options),
+                options.spp,
+                options.test_set.frames,
+            ),
+            resume: options.test_set.resume,
+        })
+    }
+
+    /// Whether `item`, whose scores are at `scores`, is finished from `inputs` and this run leaves
+    /// it. If not, its mark is taken away: it is about to be drawn again.
+    fn skips(&self, item: &str, inputs: &str, scores: &Path) -> std::io::Result<bool> {
+        let mark = self.dir.join(format!("{item}.txt"));
+        let same = std::fs::read_to_string(&mark)
+            .is_ok_and(|old| old == format!("{}{inputs}", self.common));
+        if self.resume && same && scores.is_file() {
+            return Ok(true);
+        }
+        match std::fs::remove_file(mark) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(false),
+        }
+    }
+
+    fn finished(&self, item: &str, inputs: &str) -> std::io::Result<()> {
+        std::fs::create_dir_all(&self.dir)?;
+        let mark = self.dir.join(format!("{item}.txt"));
+        std::fs::write(mark, format!("{}{inputs}", self.common))
+    }
+}
+
+/// Adds a still or a clip to a run's record ([`Run::still`], [`Run::clip`]).
+type Record = fn(&mut Run, &str) -> Result<(), Box<dyn Error>>;
+
+/// Draws the still or the clip `name` of the run's `folder` with `draw`, and marks it finished;
+/// `--resume` leaves one that is marked with the same `inputs`. With no `run`
+/// (`--references-only`) it is only drawn.
+fn marked(
+    marks: &Marks,
+    mut run: Option<&mut Run>,
+    (folder, record): (&str, Record),
+    name: &str,
+    inputs: &str,
+    draw: impl FnOnce(Option<&mut Run>) -> Result<(), Box<dyn Error>>,
+) -> Result<(), Box<dyn Error>> {
+    let item = format!("{folder}-{name}");
+    if let Some(run) = run.as_deref_mut() {
+        let scores = run.dir.join(folder).join(name).join("scores.json");
+        if marks.skips(&item, inputs, &scores)? {
+            eprintln!("    finished already");
+            return record(run, name);
+        }
+    }
+    draw(run.as_deref_mut())?;
+    if run.is_some() {
+        marks.finished(&item, inputs)?;
+    }
+    Ok(())
+}
+
+/// Draws one still and scores it; with no `run`, only its Reference (`--references-only`).
 fn still(
     options: &Options,
     lands: &mut Lands,
     builds: &mut Builds,
     shot: &Shot,
-    run: &mut Run,
+    references: &mut References,
+    run: Option<&mut Run>,
 ) -> Result<(), Box<dyn Error>> {
     let name = shot.name.clone().ok_or("every still has a name")?;
     let settings = Settings::of(options);
-    let (mut gpu, position, target, spp) = if let Some(kind) = shot.scene {
+    let (mut gpu, position, target, spp, facts) = if let Some(kind) = shot.scene {
         let built = scenes::build(kind);
         let scene = render::Scene::new(&built.store, None);
-        let gpu = scene_gpu(&scene, kind, shot.time.unwrap_or(0.5), &settings)?;
+        let time = shot.time.unwrap_or(0.5);
+        let gpu = scene_gpu(&scene, kind, time, &settings)?;
         let (from, to) = kind.view();
         let spp = options.spp * kind.spp_factor();
-        (gpu, scenes::at(from), scenes::at(to), spp)
+        let facts = Facts {
+            item: format!("still {name}"),
+            ground: format!("scene {kind:?}"),
+            time: Some(time),
+            date: render::daylight::PINNED_DATE,
+            generator: None,
+            voxels: built.store.content_hash(),
+            water: built.store.water_hash(),
+            d0: None,
+        };
+        (gpu, scenes::at(from), scenes::at(to), spp, facts)
     } else {
         let found = lands.find(shot, options.short)?;
         eprintln!("    {}", found.note);
@@ -281,11 +394,35 @@ fn still(
             found.camera.resolve(&land.world),
             found.target.resolve(&land.world),
         );
-        (placed.gpu, from, to, spp)
+        let (store, scene) = builds.last_built().ok_or("a place was built")?;
+        let facts = Facts {
+            item: format!("still {name}"),
+            ground: "the Planet".into(),
+            time: shot.time,
+            date: settings.date,
+            generator: Some(planet_gen::GENERATOR_VERSION),
+            voxels: store.content_hash(),
+            water: store.water_hash(),
+            d0: scene.bands().map(|b| b.d0()),
+        };
+        (placed.gpu, from, to, spp, facts)
+    };
+    gpu.set_keep_history(true);
+    let walk = at::walk(position, target);
+    let Some(run) = run else {
+        references.mean(&mut gpu, &facts, &walk[0], spp)?;
+        return Ok(());
     };
     run.adapter(&gpu.gpu_info().name);
-    gpu.set_keep_history(true);
-    let (score, images) = close::shot(&mut gpu, &name, &at::walk(position, target), spp)?;
+    let mut reference =
+        |gpu: &mut Offscreen, camera: &Camera, samples: u32| -> Result<Image, Box<dyn Error>> {
+            let mean = references
+                .mean(gpu, &facts, camera, samples)?
+                .ok_or("a run that scores draws every Reference")?;
+            gpu.show_reference(camera, &mean, ReferenceExposure::Metered)
+                .ok_or_else(|| "the Reference is not of the image's size".into())
+        };
+    let (score, images) = close::shot(&mut gpu, &name, &walk, spp, &mut reference)?;
     let dir = run.dir.join("stills").join(&name);
     std::fs::create_dir_all(&dir)?;
     let writer = Writer::new(images.primary.rgba.len());
@@ -323,8 +460,9 @@ fn still(
     Ok(())
 }
 
-/// Draws what the flags ask of the test set into `--out` and returns `run.json`'s path.
-pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
+/// Draws what the flags ask of the test set into `--out`. Returns how many of the picked
+/// References are still missing, which only `--references-only` can leave so.
+pub fn run(options: &Options) -> Result<u32, Box<dyn Error>> {
     let request = &options.test_set;
     let text = match &options.at.list {
         Some(path) => {
@@ -358,7 +496,21 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         .filter(|c| asked(&c.name, c.small, &options.only, request.small))
         .collect();
     std::fs::create_dir_all(&options.out)?;
-    let mut run = Run::open(&options.out, request.label.as_deref(), options.size)?;
+    let kept = request.references.clone();
+    let mut references = References::new(
+        kept.unwrap_or_else(|| options.out.join("references")),
+        request.references_only,
+    );
+    // With `--references-only` there is no run: no pictures and no scores.
+    let mut run = match request.references_only {
+        Some(_) => None,
+        None => Some(Run::open(
+            &options.out,
+            request.label.as_deref(),
+            options.size,
+        )?),
+    };
+    let marks = Marks::new(options)?;
     let mut lands = Lands::default();
     let mut builds = Builds::default();
     // A place that fails does not stop the ones after it; the run fails at its end.
@@ -366,7 +518,16 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
     for shot in &picked {
         let name = shot.name.clone().unwrap_or_default();
         eprintln!("still {name}");
-        if let Err(e) = still(options, &mut lands, &mut builds, shot, &mut run) {
+        let inputs = format!("{shot:?}\n");
+        let drawn = marked(
+            &marks,
+            run.as_mut(),
+            ("stills", Run::still),
+            &name,
+            &inputs,
+            |run| still(options, &mut lands, &mut builds, shot, &mut references, run),
+        );
+        if let Err(e) = drawn {
             eprintln!("still {name}: FAILED: {e}");
             failed.push(format!("still {name}: {e}"));
         }
@@ -375,7 +536,21 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
     drop(builds);
     for clip in &picked_clips {
         eprintln!("clip {}", clip.name);
-        if let Err(e) = clips::run(options, &mut lands, &stills, clip, &mut run) {
+        // The places a clip stands at are stills: a change to one is a change to the clip.
+        let places: Vec<&Shot> = stills
+            .iter()
+            .filter(|s| clip.part.iter().any(|p| p.place == s.name))
+            .collect();
+        let inputs = format!("{clip:?}\n{places:?}\n");
+        let drawn = marked(
+            &marks,
+            run.as_mut(),
+            ("clips", Run::clip),
+            &clip.name,
+            &inputs,
+            |run| clips::run(options, &mut lands, &stills, clip, &mut references, run),
+        );
+        if let Err(e) = drawn {
             eprintln!("clip {}: FAILED: {e}", clip.name);
             failed.push(format!("clip {}: {e}", clip.name));
         }
@@ -383,9 +558,15 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
     if !failed.is_empty() {
         return Err(failed.join("\n").into());
     }
-    let path = options.out.join("run.json");
-    eprintln!("wrote {}", path.display());
-    Ok(path)
+    if run.is_some() {
+        eprintln!("wrote {}", options.out.join("run.json").display());
+    } else {
+        eprintln!(
+            "References: {} drawn, {} still missing",
+            references.drawn, references.missing
+        );
+    }
+    Ok(references.missing)
 }
 
 #[cfg(test)]

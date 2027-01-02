@@ -184,13 +184,18 @@ fn settle(gpu: &mut Offscreen, camera: &Camera, frames: u32) -> Image {
     gpu.render_upscaled(camera)
 }
 
+/// What gives a shot its Reference: the picture of that many samples from that camera.
+pub type Reference<'a> =
+    dyn FnMut(&mut Offscreen, &Camera, u32) -> Result<Image, Box<dyn Error>> + 'a;
+
 /// Draws the shot `name` on `gpu` and scores it: the still view at `walk[0]`, the walk along
-/// `walk`'s other cameras, and the Reference of `spp` samples at `walk[0]`.
+/// `walk`'s other cameras, and the Reference of `spp` samples at `walk[0]`, which `reference` gives.
 pub fn shot(
     gpu: &mut Offscreen,
     name: &str,
     walk: &[Camera],
     spp: u32,
+    reference: &mut Reference<'_>,
 ) -> Result<(Scores, Images), Box<dyn Error>> {
     let still = walk.first().ok_or("a walk has a start")?;
     let primary = settle(gpu, still, STILL_FRAMES);
@@ -215,7 +220,7 @@ pub fn shot(
     }
     let (flicker_max, walk_image, walk_settled) = worst.ok_or("a walk moves")?;
 
-    let reference = gpu.render_reference(still, spp);
+    let reference = reference(gpu, still, spp)?;
     if (reference.width, reference.height) != (primary.width, primary.height) {
         return Err("the Reference is not of the image's size".into());
     }

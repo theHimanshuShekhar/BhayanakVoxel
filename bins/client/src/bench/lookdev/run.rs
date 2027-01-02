@@ -84,7 +84,7 @@ fn day_times(fit: &SkyFit) -> [(&'static str, f64); 5] {
     ]
 }
 
-const USAGE: &str = "the light test set (#828): client lookdev --out RUN --test-set [--small] [--only NAME,NAME] [--label L] [--frames N] [--shots FILE] [--clips FILE]  (2560x1440, 256 spp)\n\
+const USAGE: &str = "the light test set (#828): client lookdev --out RUN --test-set [--small] [--only NAME,NAME] [--label L] [--frames N] [--shots FILE] [--clips FILE] [--references DIR] [--references-only N] [--resume]  (2560x1440, 256 spp)\n\
 usage: client lookdev --out DIR [--size WxH] [--spp N] [--compare DIR] [--atmosphere] [--day [--date N] [--latitude DEG]] [--shot NAME]...\n  \
 --day (#203): instead of the combinations, the world clock's sky at dawn, the golden hour, noon, dusk and night\n  \
 (Reference and settled Primary) at day 3 (late spring) and the Spawn of the Planet it runs on (the client's own, 36.3 degrees south), where the sun at\n  \
@@ -513,7 +513,8 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
     }
     if !options.test_set.on && options.test_set.is_refined() {
         return Err(format!(
-            "--small, --label, --frames and --clips are the test set's: they need --test-set\n{USAGE}"
+            "--small, --label, --frames, --clips, --references, --references-only and --resume are the \
+             test set's: they need --test-set\n{USAGE}"
         ));
     }
     if options.test_set.on {
@@ -576,6 +577,9 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
     Ok(options)
 }
 
+/// The exit code of `--test-set --references-only` while some References are still missing.
+const REFERENCES_MISSING: u8 = 3;
+
 /// Runs `client lookdev` with the arguments after `lookdev`.
 pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
     let mut args = args.into_iter().peekable();
@@ -587,9 +591,18 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
             if let Some(reach) = options.gi_reach {
                 render::set_process_gi_reach(Some(reach));
             }
-            match if options.test_set.on {
-                super::testset::run(&options)
-            } else if !options.cold.is_empty() {
+            // Its exit code says whether `--references-only` left any missing.
+            if options.test_set.on {
+                return match super::testset::run(&options) {
+                    Ok(0) => ExitCode::SUCCESS,
+                    Ok(_) => ExitCode::from(REFERENCES_MISSING),
+                    Err(e) => {
+                        eprintln!("lookdev: {e}");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
+            match if !options.cold.is_empty() {
                 super::cold::run(&options)
             } else if options.clouds {
                 super::cloud_pairs::run(&options).map(|()| options.out.join("index.html"))
@@ -1805,6 +1818,9 @@ mod tests {
             &["--label", "x"],
             &["--frames", "3"],
             &["--clips", "f.toml"],
+            &["--references", "r"],
+            &["--references-only", "1"],
+            &["--resume"],
         ] {
             let mut list = args(&["--out", "d"]);
             list.extend(args(alone));
@@ -1817,6 +1833,31 @@ mod tests {
             );
         }
         assert!(parse(args(&["--out", "d", "--test-set", "--frames", "0"])).is_err());
+
+        let o = parse(args(&[
+            "--out",
+            "d",
+            "--test-set",
+            "--references",
+            "r",
+            "--references-only",
+            "0",
+            "--resume",
+        ]))
+        .unwrap();
+        assert_eq!(o.test_set.references, Some(PathBuf::from("r")));
+        assert_eq!(o.test_set.references_only, Some(0));
+        assert!(o.test_set.resume);
+        assert!(
+            parse(args(&[
+                "--out",
+                "d",
+                "--test-set",
+                "--references-only",
+                "x"
+            ]))
+            .is_err()
+        );
     }
 
     #[test]

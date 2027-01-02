@@ -334,7 +334,7 @@ impl ReferenceOptions {
 
 /// `Frame` in `common.wgsl`.
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
 struct FrameUniform {
     sun: SunUniform,
     /// The sample's index (a batch's first), the random seed, the debug view, then the number of
@@ -706,6 +706,11 @@ impl Target {
         self.reference_size
     }
 
+    /// The Reference's mean before the display transform.
+    pub(crate) fn reference_hdr(&self) -> &Plane {
+        &self.reference_hdr
+    }
+
     /// The most samples one dispatch of the reference path tracer may take at this size
     /// ([`max_samples`]).
     pub fn max_batch(&self) -> u32 {
@@ -881,6 +886,8 @@ pub struct Tracer {
     reference_options: ReferenceOptions,
     /// The stops of pre-exposure that the last batch wrote the Reference's image at.
     reference_pre_exposure: u32,
+    /// [`crate::fnv1a`] of the packed Material table.
+    materials_hash: u64,
     /// The pre-exposure that a test holds the frames to ([`Tracer::pin_pre_exposure`]).
     pre_exposure_pin: Option<u32>,
     camera_buffer: wgpu::Buffer,
@@ -2544,9 +2551,11 @@ impl Tracer {
                 layout_entry(22, storage_texture(SAMPLES_FORMAT)),
             ],
         });
+        let packed = gpu_materials::pack(table);
+        let materials_hash = crate::reference_mean::fnv1a(bytemuck::cast_slice(&packed));
         let materials = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("materials"),
-            contents: bytemuck::cast_slice(&gpu_materials::pack(table)),
+            contents: bytemuck::cast_slice(&packed),
             usage: wgpu::BufferUsages::STORAGE,
         });
         let camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -2607,6 +2616,7 @@ impl Tracer {
             camera_buffer,
             frame_buffer,
             materials,
+            materials_hash,
             emissive,
             emitters,
             emitter_buffer,
@@ -4555,7 +4565,26 @@ impl Tracer {
             0,
             bytemuck::bytes_of(&camera.uniform()),
         );
-        let frame = FrameUniform {
+        let frame = self.frame_uniform(
+            camera,
+            key,
+            (sample_index, jitter, batch),
+            sun_sample,
+            target,
+        );
+        queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
+    }
+
+    /// The `Frame` uniform of a dispatch, from `camera` under the key light `key`.
+    fn frame_uniform(
+        &self,
+        camera: &Camera,
+        key: &KeyLight,
+        (sample_index, jitter, batch): (u32, [f32; 2], u32),
+        sun_sample: u32,
+        target: &Target,
+    ) -> FrameUniform {
+        FrameUniform {
             sun: key.light.uniform(),
             params: [sample_index, self.seed, self.debug_view.index(), batch],
             jitter: [jitter[0], jitter[1], target.resolution.output.1 as f32, 0.0],
@@ -4669,8 +4698,60 @@ impl Tracer {
                 };
                 [scale, unscale, denoised, 0.0]
             },
-        };
-        queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
+        }
+    }
+
+    /// Everything of this tracer that the Reference of `camera` under `sun` is made of, bar the
+    /// scene's Voxels, as text: what a kept Reference is told apart by (`client lookdev
+    /// --test-set`, #828). What only Primary reads is left out.
+    pub(crate) fn reference_inputs(
+        &mut self,
+        camera: &Camera,
+        sun: &Sun,
+        target: &Target,
+    ) -> Vec<(&'static str, String)> {
+        let view = View::new(camera, sun, &self.night, self.haze(), target);
+        let key = self.key_light(camera, sun);
+        self.light_camera(camera, sun, &key);
+        let mut frame = self.frame_uniform(camera, &key, (0, CENTRE, 0), 0, target);
+        // Primary's: the shadow rays, the radiance cache, the mirror ray and the denoiser.
+        frame.light[3] = 0;
+        frame.gi[..3].fill(0);
+        frame.boost_min = [0; 4];
+        frame.boost_max = [0; 4];
+        frame.gi_reach = [0.0; 4];
+        frame.specular = [0.0; 4];
+        frame.pre_exposure[2] = 0.0;
+        let code = crate::reference_mean::reference_code(self.backend().is_hardware());
+        vec![
+            ("view", format!("{view:?}")),
+            ("camera_uniform", format!("{:?}", camera.uniform())),
+            ("frame_uniform", format!("{frame:?}")),
+            ("look", format!("{:?}", self.look)),
+            ("night_look", format!("{:?}", self.night_look)),
+            ("stages", format!("{:?}", self.stages)),
+            ("options", format!("{:?}", self.reference_options)),
+            ("materials", format!("{:016x}", self.materials_hash)),
+            ("code", format!("{code:016x}")),
+            ("backend", format!("{:?}", self.backend())),
+        ]
+    }
+
+    /// Lights the camera as a sample of the Reference from `camera` under `sun` would, for a kept
+    /// mean that is shown with no sample drawn.
+    pub(crate) fn light_for_reference(&mut self, camera: &Camera, sun: &Sun) {
+        let key = self.settle_key(camera, sun);
+        self.light_camera(camera, sun, &key);
+    }
+
+    /// The stops of pre-exposure that the Reference's image is stored with.
+    pub(crate) fn reference_pre_exposure(&self) -> u32 {
+        self.reference_pre_exposure
+    }
+
+    /// Says that the Reference's image, written from outside, is stored with `stops`.
+    pub(crate) fn set_reference_pre_exposure(&mut self, stops: u32) {
+        self.reference_pre_exposure = stops;
     }
 
     /// Primary's frame over every pixel of the lit image of `target`, at the internal resolution:

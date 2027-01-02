@@ -18,7 +18,7 @@ use brick_store::{Brick, BrickCoord, BrickStore, Budget, Material, VOXELS_PER_ME
 use net::{EditMode, ServerEnd, Shape, loopback};
 use planet_gen::planet::Planet;
 use render::daylight::SkyFit;
-use render::{Camera, DaySky, Image, Offscreen};
+use render::{Camera, DaySky, Image, Offscreen, ReferenceExposure, ReferenceMean};
 use serde::Deserialize;
 use sim::Predictor;
 
@@ -28,6 +28,7 @@ use super::super::scenes;
 use super::super::tour::{self, Found, Settings, Sun};
 use super::metrics::{self, Flicker};
 use super::output::{self, Run, Sheet, Writer};
+use super::store::{Facts, References};
 use super::{Lands, scene_gpu, scene_sky};
 use crate::bench::convergence::score;
 use crate::loader::Loader;
@@ -508,6 +509,9 @@ enum Ground {
 /// A part opened: its world, its GPU and where its camera goes.
 struct Stage {
     ground: Ground,
+    /// The built scene or the place, and the World clock's time of day now.
+    what: String,
+    time: f64,
     gpu: Offscreen,
     frame: Frame,
     walk: Option<CaveWalk>,
@@ -552,6 +556,8 @@ impl Stage {
             };
             return Ok(Self {
                 ground,
+                what: format!("scene {kind:?}"),
+                time,
                 gpu,
                 frame: Frame::scene(),
                 walk: None,
@@ -643,6 +649,8 @@ impl Stage {
         };
         Ok(Self {
             ground,
+            what: format!("place {name}"),
+            time,
             gpu: placed.gpu,
             frame,
             walk: cave,
@@ -808,8 +816,49 @@ impl Stage {
         Ok(())
     }
 
+    /// The hashes of the Voxels and the water the part holds now, and the radius of its full level
+    /// of detail.
+    fn held(&self) -> (u64, u64, Option<f64>) {
+        let of = |store: &BrickStore, scene: &render::Scene| {
+            let d0 = scene.bands().map(|b| b.d0());
+            (store.content_hash(), store.water_hash(), d0)
+        };
+        match &self.ground {
+            Ground::Fixed { store, scene } => of(store, scene),
+            Ground::Live { world, .. } => of(&world.store(), world.scene()),
+        }
+    }
+
+    /// The mean of the Reference at frame `f` of the clip `clip`, seen from `camera`: from the
+    /// store, or drawn. `None` if it is missing and no more are drawn.
+    fn reference(
+        &mut self,
+        references: &mut References,
+        clip: &str,
+        f: u32,
+        camera: &Camera,
+    ) -> Result<Option<ReferenceMean>, Box<dyn Error>> {
+        let (voxels, water, d0) = self.held();
+        let facts = Facts {
+            item: format!("clip {clip} frame {f}"),
+            ground: self.what.clone(),
+            time: Some(self.time),
+            date: match self.kind {
+                Some(_) => render::daylight::PINNED_DATE,
+                None => self.date,
+            },
+            generator: self.kind.is_none().then_some(planet_gen::GENERATOR_VERSION),
+            voxels,
+            water,
+            d0,
+        };
+        self.gpu.reset_accumulation();
+        references.mean(&mut self.gpu, &facts, camera, self.spp)
+    }
+
     /// The World clock jumps to `time`.
     fn clock(&mut self, time: f64) {
+        self.time = time;
         if let Some(kind) = self.kind {
             scene_sky(&mut self.gpu, kind, time);
             return;
@@ -880,7 +929,13 @@ fn play(
 ) -> Result<(), Box<dyn Error>> {
     let mut measured = measured;
     let mut start = 0;
+    let at = moments(frames.iter().sum());
     for (part, &n) in clip.part.iter().zip(frames) {
+        // The replay is for the References alone: a part with none of their moments is left out.
+        if measured.is_none() && !at.iter().any(|m| (start..start + n).contains(m)) {
+            start += n;
+            continue;
+        }
         let mut stage = Stage::open(options, lands, stills, part)?;
         let first = stage.camera(part, 0, n);
         stage.stream(&first, first.position, true)?;
@@ -960,13 +1015,15 @@ fn together(parts: &[(f64, f64, u32)]) -> Option<(f64, f64)> {
     })
 }
 
-/// Draws the clip and its References, and writes its folder.
+/// Draws the clip and its References, and writes its folder; with no `run`, only its References
+/// (`--references-only`).
 pub fn run(
     options: &Options,
     lands: &mut Lands,
     stills: &[Shot],
     clip: &Clip,
-    run: &mut Run,
+    references: &mut References,
+    run: Option<&mut Run>,
 ) -> Result<(), Box<dyn Error>> {
     let total = options
         .test_set
@@ -974,6 +1031,24 @@ pub fn run(
         .unwrap_or_else(|| clip.frames())
         .max(clip.part.len() as u32);
     let frames = part_frames(clip, total);
+    let at = moments(total);
+    let Some(run) = run else {
+        return play(
+            options,
+            lands,
+            stills,
+            clip,
+            &frames,
+            None,
+            &mut |stage, camera, f, _| {
+                if at.contains(&f) {
+                    stage.reference(references, &clip.name, f, camera)?;
+                    stage.gpu.reset_accumulation();
+                }
+                Ok(f < at[at.len() - 1])
+            },
+        );
+    };
     let dir = run.dir.join("clips").join(&clip.name);
     // What an earlier run of the clip left would be in the video.
     if dir.exists() {
@@ -981,7 +1056,6 @@ pub fn run(
     }
     std::fs::create_dir_all(dir.join("frames"))?;
     std::fs::create_dir_all(dir.join("reference"))?;
-    let at = moments(total);
     let writer = Writer::new(options.size.0 as usize * options.size.1 as usize * 4);
     let mut measured = Measured::default();
     let mut kept = BTreeMap::new();
@@ -1012,12 +1086,13 @@ pub fn run(
         None,
         &mut |stage, camera, f, _| {
             if at.contains(&f) {
-                stage.gpu.reset_accumulation();
-                stage.gpu.render_reference(camera, stage.spp);
+                let mean = stage
+                    .reference(references, &clip.name, f, camera)?
+                    .ok_or("a run that scores draws every Reference")?;
                 let reference = stage
                     .gpu
-                    .reshow_reference_as_primary()
-                    .ok_or("the Reference has samples")?;
+                    .show_reference(camera, &mean, ReferenceExposure::Primary)
+                    .ok_or("the Reference is not of the frame's size")?;
                 stage.gpu.reset_accumulation();
                 let primary = measured.kept.get(&f).ok_or("the moment was kept")?;
                 let size = (primary.width as usize, primary.height as usize);
@@ -1266,6 +1341,95 @@ mod tests {
         let run = read(dir.join("run.json"));
         assert_eq!(run["format"], 1);
         assert_eq!(run["clips"], serde_json::json!(["dig-a-wall"]));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A built still and the tiny clip, their References drawn one a run: the run after it draws
+    /// the same pictures and scores as one that did it all, and `--resume` leaves what is finished.
+    #[test]
+    fn references_drawn_in_steps_give_the_same_pictures_and_resume_leaves_what_is_finished() {
+        let dir = std::env::temp_dir().join(format!("bvx-828-steps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let draw = |out: &str, more: &[&str]| {
+            let out = dir.join(out).to_string_lossy().into_owned();
+            let mut args = vec![
+                "--out",
+                &out,
+                "--test-set",
+                "--only",
+                "room-noon,dig-a-wall",
+                "--size",
+                "64x36",
+                "--frames",
+                "20",
+                "--spp",
+                "2",
+            ];
+            args.extend_from_slice(more);
+            let args = args.into_iter().map(String::from);
+            let options = super::super::super::run::parse(args).unwrap();
+            super::super::run(&options).unwrap()
+        };
+        assert_eq!(draw("plain", &[]), 0);
+
+        // One still and five moments.
+        assert_eq!(draw("steps", &["--references-only", "0"]), 6);
+        for left in (0..6).rev() {
+            assert_eq!(draw("steps", &["--references-only", "1"]), left);
+        }
+        let steps = dir.join("steps");
+        assert!(!steps.join("run.json").exists() && !steps.join("stills").exists());
+        assert!(!steps.join("clips").exists());
+        let entries = || {
+            let mut names: Vec<_> = std::fs::read_dir(steps.join("references"))
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            names.sort();
+            names
+        };
+        let kept = entries();
+        assert_eq!(kept.len(), 12, "six entries of two files: {kept:?}");
+        assert_eq!(draw("steps", &[]), 0);
+        assert_eq!(entries(), kept, "the run found every Reference");
+
+        let read = |run: &str, path: &str| std::fs::read(dir.join(run).join(path)).unwrap();
+        let mut pictures = vec!["stills/room-noon/reference.png".to_string()];
+        pictures
+            .extend(super::moments(20).map(|f| format!("clips/dig-a-wall/reference/{f:06}.png")));
+        for path in &pictures {
+            assert!(read("plain", path) == read("steps", path), "{path}");
+        }
+        for path in [
+            "stills/room-noon/scores.json",
+            "clips/dig-a-wall/scores.json",
+        ] {
+            let flips = |run: &str| {
+                let value: serde_json::Value = serde_json::from_slice(&read(run, path)).unwrap();
+                let scores = value["scores"].as_object().unwrap().clone();
+                scores
+                    .into_iter()
+                    .filter(|(name, _)| name.starts_with("flip"))
+                    .collect::<Vec<_>>()
+            };
+            assert!(!flips("plain").is_empty());
+            assert_eq!(flips("plain"), flips("steps"), "{path}");
+        }
+
+        // With `--resume` nothing finished is drawn again: a picture taken away stays away.
+        let still = steps.join("stills/room-noon/reference.png");
+        let frame = steps.join("clips/dig-a-wall/frames/000000.png");
+        std::fs::remove_file(&still).unwrap();
+        std::fs::remove_file(&frame).unwrap();
+        assert_eq!(draw("steps", &["--resume"]), 0);
+        assert!(!still.exists() && !frame.exists());
+        // A still with no mark, as one that was stopped, is drawn again; the clip is not.
+        std::fs::remove_file(steps.join("resume/stills-room-noon.txt")).unwrap();
+        assert_eq!(draw("steps", &["--resume"]), 0);
+        assert!(still.exists() && !frame.exists());
+        // Without it, all is drawn as before.
+        assert_eq!(draw("steps", &[]), 0);
+        assert!(frame.exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

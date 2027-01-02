@@ -437,7 +437,10 @@ pub fn draw_shots(options: &Options) -> Result<(PathBuf, Vec<String>), Box<dyn E
                         options.spp
                     };
                     placed.gpu.set_keep_history(true);
-                    let (score, images) = close::shot(&mut placed.gpu, &name, &cameras, spp)?;
+                    let (score, images) =
+                        close::shot(&mut placed.gpu, &name, &cameras, spp, &mut |g, c, s| {
+                            Ok(g.render_reference(c, s))
+                        })?;
                     write_png(&dir.join("primary-settled.png"), &images.primary)?;
                     write_png(&dir.join("reference.png"), &images.reference)?;
                     write_png(&dir.join("walk.png"), &images.walk)?;

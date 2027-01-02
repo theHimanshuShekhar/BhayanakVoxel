@@ -81,7 +81,7 @@ pub struct Drawn {
 }
 
 /// What a place is built with.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Settings {
     pub size: (u32, u32),
     pub weather: render::Weather,
@@ -212,6 +212,11 @@ struct BuildKey {
 }
 
 impl Builds {
+    /// The store and the scene of the place last built.
+    pub fn last_built(&self) -> Option<(&brick_store::BrickStore, &render::Scene)> {
+        self.last.as_ref().map(|(_, store, scene)| (store, scene))
+    }
+
     /// The place of `found` with `put` in it, traced at `scale` of the image's size.
     #[allow(clippy::too_many_arguments)]
     pub fn place(
