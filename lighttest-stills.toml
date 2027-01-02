@@ -4,8 +4,8 @@
 #   client lookdev --out RUN --test-set
 #
 # `small = true` marks the 8 pictures of the small set (`--small`). The kept views stand where
-# lookdev-close.toml has them, except the rock face and the distant snow, which were chosen on
-# generator 45. Check the places again when GENERATOR_VERSION moves.
+# lookdev-close.toml has them, except the rock face, the distant snow and the golden forest edge,
+# which were chosen on generator 45. Check the places again when GENERATOR_VERSION moves.
 
 # Ground cover: the meadow at the Spawn.
 [[shot]]
@@ -77,20 +77,21 @@ look = { bearing = 277, pitch = 11 }
 time = 0.0
 moon_bearing = 140
 
-# The forest.
+# The forest. The tour's forest floor, but for the golden hour of half shade, whose camera stands at
+# the edge of the forest by the Spawn: trees shade the ground on its left, the near ground is lit.
 [[shot]]
 name = "forest-half-shade-noon"
 title = "Forest floor half in shade, noon"
 at = { tour = "forest floor" }
-look = { bearing = 0, pitch = -45 }
+look = { bearing = 180, pitch = -8 }
 sun = 60
 
 [[shot]]
 name = "forest-half-shade-golden"
-title = "Forest floor half in shade, golden hour"
+title = "Forest edge, ground half in tree shade, golden hour"
 small = true
-at = { tour = "forest floor" }
-look = { bearing = 0, pitch = -45 }
+at = { lat = 41.875126, lon = 13.841048, height = 2 }
+look = { bearing = 30, pitch = -15 }
 sun = 8
 
 [[shot]]
@@ -112,7 +113,7 @@ name = "forest-deep-shade-noon"
 title = "Deep shade in the forest, noon"
 small = true
 at = { tour = "forest floor" }
-look = { bearing = 180, pitch = -8 }
+look = { bearing = 0, pitch = -45 }
 sun = 60
 
 [[shot]]
@@ -125,7 +126,7 @@ sun = 8
 # A cave lit from its mouth by day.
 [[shot]]
 name = "cave-mouth-noon"
-title = "Cave seen from its mouth, noon"
+title = "Cave lit from its mouth, noon"
 small = true
 tunnel = true
 sun = 60

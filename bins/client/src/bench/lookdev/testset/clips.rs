@@ -1158,6 +1158,39 @@ mod tests {
         }
     }
 
+    /// The camera of the forest's walk, turn and flight is never inside a trunk, a leaf or the
+    /// ground of the client's Planet: a key's height follows the ground only, not the trees.
+    ///
+    /// `cargo nextest run --release -p client the_forest_clips_stay_in_air --run-ignored all`
+    #[test]
+    #[ignore = "makes the real world map and searches it"]
+    fn the_forest_clips_stay_in_air() {
+        let planet: &'static Planet = Box::leak(Box::new(crate::planet_of(crate::world_map().0)));
+        let world = tour::World::new(planet, machine::bulk_threads());
+        let places = crate::showcase::places::PlanetPlaces::new(&world, true);
+        let stills = super::super::stills_of(super::super::STILLS).unwrap();
+        for name in ["forest-walk", "forest-turn", "low-flight"] {
+            let clip = clip(name);
+            let part = &clip.part[0];
+            let shot = stills.iter().find(|s| s.name == part.place).unwrap();
+            let found = super::super::super::at::found_at(shot, planet, &places).unwrap();
+            let frame = Frame::place(
+                planet,
+                found.camera.resolve(&world),
+                found.target.resolve(&world),
+            );
+            let frames: Vec<u32> = (0..part.frames).collect();
+            let inside = machine::par_map(&frames, 8, machine::threads(), |&n| {
+                let (eye, yaw, pitch) = pose(&part.keys, f64::from(n), part.linear, frame.pitch);
+                let camera = frame.camera(eye, yaw, pitch);
+                let at = VoxelCoord(camera.position.map(|c| c.floor() as i32));
+                planet.brick(at.brick()).get(at.local()).map(|_| n)
+            });
+            let inside: Vec<u32> = inside.into_iter().flatten().collect();
+            assert!(inside.is_empty(), "{name}: inside a Voxel at {inside:?}");
+        }
+    }
+
     #[test]
     fn the_parts_of_a_clip_share_its_frames_in_proportion() {
         let two = clip("block-crossing");
