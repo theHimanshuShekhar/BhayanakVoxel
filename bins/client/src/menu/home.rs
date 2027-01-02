@@ -169,6 +169,8 @@ impl Home {
         items.extend(["Worlds", "New World", "Settings", "Quit"]);
 
         painter_title(ui, window.min + vec2(58.0, 110.0) * s, s);
+        // The marker's place in the drawing order, under the words: its glow, then itself.
+        let glow = ui.painter().add(Shape::Noop);
         let back = ui.painter().add(Shape::Noop);
         let mut at = window.min + vec2(58.0, 176.0) * s;
         let mut rects = Vec::new();
@@ -204,6 +206,15 @@ impl Home {
             pos2(marker.left(), slide("y", marker.top())),
             vec2(marker.width(), slide("h", marker.height())),
         );
+        let under = theme::cast(
+            ui.ctx(),
+            Id::unique("menu-rail-glow"),
+            marker,
+            16.0,
+            s,
+            &theme::MARKER_GLOW,
+        );
+        ui.painter().set(glow, under);
         ui.painter().set(
             back,
             Shape::rect_filled(marker, theme::radius(16.0 * s), theme::ACCENT),
@@ -295,8 +306,8 @@ impl Home {
         self.selected
     }
 
-    /// A page's panel on the left, with its heading.
-    fn page(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
+    /// A page's panel on the left, with its heading: `over` is the line of capitals over `title`.
+    fn page(ui: &mut Ui, over: &str, title: &str, add: impl FnOnce(&mut Ui)) {
         let s = theme::unit(ui.ctx());
         let window = ui.max_rect();
         let rect = Rect::from_min_max(
@@ -304,15 +315,7 @@ impl Home {
             pos2(window.left() + 560.0 * s, window.bottom() - 60.0 * s),
         );
         controls::panel(ui, rect, title, |ui| {
-            let (line, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 44.0 * s), Sense::hover());
-            ui.painter().text(
-                line.left_center(),
-                Align2::LEFT_CENTER,
-                title,
-                Face::Heading.font(30.0 * s),
-                theme::TEXT,
-            );
+            controls::heading(ui, over, title);
             ui.add_space(theme::space::GAP * s);
             add(ui);
         });
@@ -323,7 +326,7 @@ impl Home {
         let (mut choice, mut back) = (None, false);
         let first = std::mem::take(&mut self.focus_first);
         let worlds = &self.worlds;
-        Self::page(ui, "Worlds", |ui| {
+        Self::page(ui, "Your places", "Worlds", |ui| {
             let s = theme::unit(ui.ctx());
             let way_back = controls::button(ui, "Back", Kind::Plain);
             back = way_back.clicked();
@@ -392,7 +395,7 @@ impl Home {
         let Self {
             name, seed, radius, ..
         } = self;
-        Self::page(ui, "New World", |ui| {
+        Self::page(ui, "A fresh start", "New World", |ui| {
             let s = theme::unit(ui.ctx());
             label(ui, "Name", theme::QUIET);
             let name_field = controls::field(ui, name, DEFAULT_NAME);
@@ -441,7 +444,7 @@ impl Home {
         let first = std::mem::take(&mut self.focus_first);
         let mut on = view.reduce_motion;
         let (mut choice, mut back) = (None, false);
-        Self::page(ui, "Settings", |ui| {
+        Self::page(ui, "Settings", "Settings", |ui| {
             let s = theme::unit(ui.ctx());
             let response = controls::row(ui, "Reduce motion", "Menus stay still", |ui| {
                 controls::switch(ui, &mut on, "Reduce motion")

@@ -96,7 +96,7 @@ impl TestPage {
 
     fn controls_column(&mut self, ui: &mut Ui) {
         let s = theme::unit(ui.ctx());
-        title(ui, "Controls", 30.0);
+        controls::heading(ui, "Menu test", "Controls");
         words(ui, &self.last);
         ui.horizontal_wrapped(|ui| {
             let play = controls::button(ui, "Play", Kind::Primary);
@@ -140,7 +140,7 @@ impl TestPage {
         controls::scroll(ui, |ui| {
             let [graphics, sound, licences] = &mut self.open;
             let (hints, volume) = (&mut self.hints, &mut self.sound);
-            controls::group(ui, "Graphics", graphics, |ui| {
+            controls::group(ui, "Graphics", 2, graphics, |ui| {
                 controls::row(ui, "Hints", "The same switch", |ui| {
                     controls::switch(ui, hints, "Hints again")
                 });
@@ -148,14 +148,15 @@ impl TestPage {
                     controls::small_button(ui, "Reset", Kind::Plain)
                 });
             });
-            controls::group(ui, "Sound", sound, |ui| {
+            controls::group(ui, "Sound", 1, sound, |ui| {
                 controls::row(ui, "Volume", "A slider", |ui| {
                     controls::slider(ui, volume, 0.0..=100.0, 5.0, "Volume", |v| {
                         format!("{v:.0}%")
                     })
                 });
             });
-            controls::group(ui, "Font licences", licences, |ui| {
+            let count = theme::LICENCES.len();
+            controls::group(ui, "Font licences", count, licences, |ui| {
                 let s = theme::unit(ui.ctx());
                 for (name, text) in theme::LICENCES {
                     title(ui, name, 13.0);
@@ -197,7 +198,7 @@ impl TestPage {
         let s = theme::unit(ui.ctx());
         let rect = Rect::from_center_size(window.center(), vec2(520.0, 240.0) * s);
         controls::panel(ui, rect, "second-panel", |ui| {
-            title(ui, "Another screen", 30.0);
+            controls::heading(ui, "Screens", "Another screen");
             words(ui, "Esc or Back returns to the controls.");
             ui.add_space(space::GAP * s);
             let back = controls::button(ui, "Back", Kind::Primary);
@@ -217,14 +218,9 @@ impl TestPage {
 
 fn title(ui: &mut Ui, text: &str, size: f32) {
     let s = theme::unit(ui.ctx());
-    let face = if size >= 24.0 {
-        Face::Title
-    } else {
-        Face::Heading
-    };
     ui.label(
         egui::RichText::new(text)
-            .font(face.font(size * s))
+            .font(Face::Heading.font(size * s))
             .color(theme::TEXT),
     );
 }

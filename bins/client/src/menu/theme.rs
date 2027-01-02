@@ -7,10 +7,9 @@
 //!
 //! Sizes are in points of a 1280 x 720 screen: multiply by [`unit`].
 
-use egui::epaint::Shadow;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, Context, FontData, FontDefinitions, FontFamily, FontId, Painter, Pos2, Rect};
-use egui::{CornerRadius, Galley, Shape, Stroke, StrokeKind, Vec2};
+use egui::{CornerRadius, Galley, Id, Mesh, Shape, Stroke, StrokeKind, Vec2, vec2};
 use std::sync::Arc;
 
 /// The background.
@@ -226,32 +225,258 @@ pub fn boxed(painter: &Painter, rect: Rect, corner: f32, fill: Color32, line: Co
     );
 }
 
+/// The focus ring stands this far out from its control, and is this wide, in points at 1280 x 720.
+const RING_GAP: f32 = 3.0;
+const RING_WIDTH: f32 = 2.0;
+
+/// How far the focus ring reaches past its control: what clips a control must leave this much room.
+pub fn ring_reach(unit: f32) -> f32 {
+    (RING_GAP + RING_WIDTH) * unit
+}
+
 /// The mark around the control that the keyboard is on.
 pub fn focus_ring(painter: &Painter, rect: Rect, corner: f32, unit: f32) {
     painter.rect_stroke(
-        rect.expand(3.0 * unit),
-        radius((corner + 3.0) * unit),
-        Stroke::new(2.0 * unit, FOCUS),
+        rect.expand(RING_GAP * unit),
+        radius((corner + RING_GAP) * unit),
+        Stroke::new(RING_WIDTH * unit, FOCUS),
         StrokeKind::Outside,
     );
 }
 
-/// The shadow under a panel or a toast.
-pub fn shadow(rect: Rect, corner: f32, unit: f32) -> Shape {
-    Shadow {
-        offset: [0, (14.0 * unit).round().clamp(0.0, 127.0) as i8],
-        blur: (44.0 * unit).round().clamp(0.0, 255.0) as u8,
-        spread: 0,
-        color: Color32::from_black_alpha(110),
+/// A soft shadow or glow round the outside of a box, as CSS writes it:
+/// `box-shadow: 0 <down> <blur> -<shrink> <color>`, in points at 1280 x 720.
+///
+/// egui's own `Shadow` also paints under its box. That would darken a glass panel, which lets what
+/// is behind it through, so these are drawn outside the box only.
+#[derive(Debug)]
+pub struct Cast {
+    down: f32,
+    blur: f32,
+    shrink: f32,
+    color: Color32,
+}
+
+/// Under a glass panel.
+const PANEL_SHADOW: Cast = Cast {
+    down: 24.0,
+    blur: 70.0,
+    shrink: 24.0,
+    color: Color32::from_black_alpha(0xcc),
+};
+
+/// Under the primary button.
+pub const BUTTON_GLOW: Cast = Cast {
+    down: 10.0,
+    blur: 30.0,
+    shrink: 10.0,
+    color: Color32::from_rgba_unmultiplied_const(0xff, 0x9d, 0x2e, 0x99),
+};
+
+/// Under the amber marker of Home's rail.
+pub const MARKER_GLOW: Cast = Cast {
+    down: 16.0,
+    blur: 40.0,
+    shrink: 14.0,
+    color: Color32::from_rgba_unmultiplied_const(0xff, 0x9d, 0x2e, 0xbb),
+};
+
+/// The light line inside a glass panel's top edge.
+pub const LIT_EDGE: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 0x14);
+
+/// A mesh kept from frame to frame, with what it was made for.
+#[derive(Clone)]
+struct Kept {
+    rect: Rect,
+    corner: f32,
+    unit: f32,
+    mesh: Arc<Mesh>,
+}
+
+/// The mesh that `make` gives for this box. It is made again only when the box changes, so a still
+/// menu makes none. `id` is the box's own.
+fn kept(
+    ctx: &Context,
+    id: Id,
+    rect: Rect,
+    corner: f32,
+    unit: f32,
+    make: impl FnOnce() -> Mesh,
+) -> Shape {
+    let old = ctx
+        .data(|d| d.get_temp::<Kept>(id))
+        .filter(|k| k.rect == rect && k.corner == corner && k.unit == unit);
+    let mesh = match old {
+        Some(old) => old.mesh,
+        None => {
+            let mesh = Arc::new(make());
+            let new = Kept {
+                rect,
+                corner,
+                unit,
+                mesh: mesh.clone(),
+            };
+            ctx.data_mut(|d| d.insert_temp(id, new));
+            mesh
+        }
+    };
+    Shape::mesh(mesh)
+}
+
+/// Points along each corner's quarter circle.
+const ARC_STEPS: usize = 6;
+
+/// Points round a rounded box of corner radius `corner` (in egui points), clockwise, at most
+/// `spacing` apart along its sides. Each is an anchor and the way out from it: the box's outline is
+/// at `anchor + out * corner`.
+fn outline(rect: Rect, corner: f32, spacing: f32) -> Vec<(Pos2, Vec2)> {
+    // Each corner's centre and the angle its arc starts at, clockwise from the right-hand side.
+    let corners = [
+        (Pos2::new(rect.max.x - corner, rect.max.y - corner), 0.0),
+        (Pos2::new(rect.min.x + corner, rect.max.y - corner), 0.25),
+        (Pos2::new(rect.min.x + corner, rect.min.y + corner), 0.5),
+        (Pos2::new(rect.max.x - corner, rect.min.y + corner), 0.75),
+    ];
+    let out = |turn: f32| Vec2::angled(turn * std::f32::consts::TAU);
+    let mut points = Vec::new();
+    for (place, &(centre, start)) in corners.iter().enumerate() {
+        for step in 0..=ARC_STEPS {
+            points.push((centre, out(start + 0.25 * step as f32 / ARC_STEPS as f32)));
+        }
+        // The straight side to the next corner.
+        let (next, _) = corners[(place + 1) % corners.len()];
+        let parts = ((next - centre).length() / spacing).ceil().max(1.0) as usize;
+        for part in 1..parts {
+            let anchor = centre + (next - centre) * (part as f32 / parts as f32);
+            points.push((anchor, out(start + 0.25)));
+        }
     }
-    .as_shape(rect, radius(corner * unit))
-    .into()
+    points
+}
+
+/// How much of a Gaussian lies below `z` standard deviations (Abramowitz and Stegun, 7.1.27).
+fn below(z: f32) -> f32 {
+    let x = z.abs() / std::f32::consts::SQRT_2;
+    let q = 1.0 + x * (0.278_393 + x * (0.230_389 + x * (0.000_972 + x * 0.078_108)));
+    0.5 + 0.5 * (1.0 - 1.0 / (q * q * q * q)).copysign(z)
+}
+
+/// The rings of `cast` round the box, from its outline outwards.
+fn cast_mesh(rect: Rect, corner: f32, unit: f32, cast: &Cast) -> Mesh {
+    /// Rings out from the box.
+    const RINGS: usize = 8;
+    // As in CSS, the blur is two standard deviations of the Gaussian.
+    let sigma = cast.blur * unit / 2.0;
+    let caster = rect
+        .shrink(cast.shrink * unit)
+        .translate(vec2(0.0, cast.down * unit));
+    let share = |at: f32, from: f32, to: f32| {
+        (below((at - from) / sigma) - below((at - to) / sigma)).max(0.0)
+    };
+    let reach = (cast.down - cast.shrink + 1.2 * cast.blur) * unit;
+    let corner = corner.min(rect.width() / 2.0).min(rect.height() / 2.0);
+    let points = outline(rect, corner, 0.75 * sigma);
+    let mut mesh = Mesh::default();
+    for ring in 0..=RINGS {
+        // The first starts just inside the box, so that no seam shows along its edge.
+        let out = if ring == 0 {
+            -0.5 * unit
+        } else {
+            reach * ring as f32 / RINGS as f32
+        };
+        for &(anchor, normal) in &points {
+            let at = anchor + normal * (corner + out);
+            let color = if ring == RINGS {
+                Color32::TRANSPARENT
+            } else {
+                let cover = share(at.x, caster.left(), caster.right())
+                    * share(at.y, caster.top(), caster.bottom());
+                cast.color.gamma_multiply(cover.min(1.0))
+            };
+            mesh.colored_vertex(at, color);
+        }
+    }
+    let round = points.len() as u32;
+    for ring in 0..RINGS as u32 {
+        for i in 0..round {
+            let next = (i + 1) % round;
+            let (a, b) = (ring * round + i, ring * round + next);
+            let (c, d) = (a + round, b + round);
+            mesh.add_triangle(a, c, d);
+            mesh.add_triangle(a, d, b);
+        }
+    }
+    mesh
+}
+
+/// `cast` round the box `rect` of corner size `corner`, to be painted before the box. `id` is the
+/// box's own.
+pub fn cast(ctx: &Context, id: Id, rect: Rect, corner: f32, unit: f32, cast: &Cast) -> Shape {
+    let round = f32::from(radius(corner * unit).nw);
+    kept(ctx, id, rect, round, unit, || {
+        cast_mesh(rect, round, unit, cast)
+    })
+}
+
+/// The light along the inside of a box's top edge, as CSS writes `inset 0 1px 0`: one point wide
+/// along the top, and thinning to nothing round the two corners.
+fn lit_edge_mesh(rect: Rect, corner: f32, unit: f32) -> Mesh {
+    // Inside the border.
+    let inner = rect.shrink(unit);
+    let corner = (corner - unit).max(0.0);
+    let mut mesh = Mesh::default();
+    let arcs = [
+        (Pos2::new(inner.min.x + corner, inner.min.y + corner), 0.5),
+        (Pos2::new(inner.max.x - corner, inner.min.y + corner), 0.75),
+    ];
+    for (centre, start) in arcs {
+        for step in 0..=ARC_STEPS {
+            let turn = start + 0.25 * step as f32 / ARC_STEPS as f32;
+            let normal = Vec2::angled(turn * std::f32::consts::TAU);
+            let outer = centre + normal * corner;
+            let width = unit * (-normal.y).max(0.0);
+            mesh.colored_vertex(outer, LIT_EDGE);
+            mesh.colored_vertex(outer - normal * width, LIT_EDGE);
+        }
+    }
+    let pairs = mesh.vertices.len() as u32 / 2;
+    for i in 0..pairs - 1 {
+        let (outer, under) = (2 * i, 2 * i + 1);
+        mesh.add_triangle(outer, under, under + 2);
+        mesh.add_triangle(outer, under + 2, outer + 2);
+    }
+    mesh
+}
+
+/// A glass panel's back, all of it: the large shadow under it, its fill and hairline border, and
+/// the light top edge. `id` is the panel's own.
+pub fn glass(painter: &Painter, id: Id, rect: Rect, unit: f32) {
+    let ctx = painter.ctx();
+    let shadow = id.with("shadow");
+    painter.add(cast(ctx, shadow, rect, corner::PANEL, unit, &PANEL_SHADOW));
+    boxed(painter, rect, corner::PANEL, PANEL, LINE, unit);
+    let round = f32::from(radius(corner::PANEL * unit).nw);
+    painter.add(kept(ctx, id.with("edge"), rect, round, unit, || {
+        lit_edge_mesh(rect, round, unit)
+    }));
+}
+
+/// Small capitals in the accent, set wide: the line over a title.
+pub fn capitals(painter: &Painter, text: &str, unit: f32) -> Arc<Galley> {
+    let size = 11.0 * unit;
+    let format = TextFormat {
+        font_id: Face::Bold.font(size),
+        extra_letter_spacing: 0.2 * size,
+        color: ACCENT,
+        ..TextFormat::default()
+    };
+    let mut job = LayoutJob::default();
+    job.append(&text.to_uppercase(), 0.0, format);
+    painter.layout_job(job)
 }
 
 /// A rounded box filled from `from` to `to`, top left to bottom right.
 pub fn gradient(painter: &Painter, rect: Rect, corner: f32, from: Color32, to: Color32) {
-    /// Points along each corner's quarter circle.
-    const STEPS: usize = 6;
     let corner = corner.min(rect.width() / 2.0).min(rect.height() / 2.0);
     let feather = 1.0 / painter.pixels_per_point();
     let axis = Vec2::new(0.35, 0.94);
@@ -269,8 +494,8 @@ pub fn gradient(painter: &Painter, rect: Rect, corner: f32, from: Color32, to: C
         (Pos2::new(rect.max.x - corner, rect.min.y + corner), 0.75),
     ];
     for (centre, start) in corners {
-        for step in 0..=STEPS {
-            let turn = start + 0.25 * step as f32 / STEPS as f32;
+        for step in 0..=ARC_STEPS {
+            let turn = start + 0.25 * step as f32 / ARC_STEPS as f32;
             let normal = Vec2::angled(turn * std::f32::consts::TAU);
             let inner = centre + normal * (corner - feather / 2.0).max(0.0);
             let outer = centre + normal * (corner + feather / 2.0);

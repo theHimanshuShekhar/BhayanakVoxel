@@ -363,7 +363,7 @@ fn a_folding_group_works_with_the_mouse_and_the_keyboard() {
     let (mut head, mut inside) = (Rect::NOTHING, false);
     let mut ui = |ui: &mut Ui| {
         inside = false;
-        head = controls::group(ui, "Group", &mut open, |ui| {
+        head = controls::group(ui, "Group", 1, &mut open, |ui| {
             ui.label("within");
             inside = true;
         })
@@ -380,7 +380,7 @@ fn a_folding_group_works_with_the_mouse_and_the_keyboard() {
     assert!(head.contains(pos2(50.0, 30.0)));
     assert!(open && inside, "a click opened it");
     rig.key(Key::Enter, |ui| {
-        controls::group(ui, "Group", &mut open, |_| {});
+        controls::group(ui, "Group", 1, &mut open, |_| {});
     });
     assert!(!open, "Enter shut it");
 }
@@ -394,10 +394,10 @@ fn a_folding_group_keeps_its_id_when_the_group_above_it_shuts() {
         let mut id = None;
         rig.pass(vec![], |ui| {
             let [above, under] = open;
-            controls::group(ui, "Above", above, |ui| {
+            controls::group(ui, "Above", 1, above, |ui| {
                 ui.label("within");
             });
-            id = Some(controls::group(ui, "Below", under, |_| {}).id);
+            id = Some(controls::group(ui, "Below", 0, under, |_| {}).id);
         });
         id
     };
@@ -547,7 +547,7 @@ fn with_reduce_motion_no_control_moves() {
                 "folding group",
                 click(at(50.0, 30.0)),
                 Box::new(move |ui: &mut Ui, _| {
-                    controls::group(ui, "Group", &mut open, |ui| {
+                    controls::group(ui, "Group", 1, &mut open, |ui| {
                         controls::button(ui, "Within", Kind::Plain);
                     });
                     controls::button(ui, "Under", Kind::Plain);
@@ -858,4 +858,173 @@ fn the_panel_in_a_world_is_worked_with_the_keys() {
         chosen(&mut rig, vec![press(Key::Enter)]),
         Some(Choice::SaveAndQuit)
     );
+}
+
+/// The texts drawn, each with where it is and its colour.
+fn words_drawn(output: &FullOutput) -> Vec<(String, Rect, Color32)> {
+    let mut found = Vec::new();
+    for clipped in &output.shapes {
+        shapes(&clipped.shape, &mut |shape| {
+            if let Shape::Text(text) = shape {
+                let color = text.galley.job.sections.first().map(|s| s.format.color);
+                found.push((
+                    text.galley.job.text.clone(),
+                    shape.visual_bounding_rect(),
+                    color.unwrap_or_default(),
+                ));
+            }
+        });
+    }
+    found
+}
+
+/// The meshes drawn that are not the ground of a text.
+fn meshes(output: &FullOutput) -> Vec<std::sync::Arc<egui::Mesh>> {
+    let mut found = Vec::new();
+    for clipped in &output.shapes {
+        shapes(&clipped.shape, &mut |shape| {
+            if let Shape::Mesh(mesh) = shape {
+                found.push(mesh.clone());
+            }
+        });
+    }
+    found
+}
+
+#[test]
+fn the_focus_ring_of_the_first_group_in_a_scrolling_column_is_whole() {
+    for (width, height) in [(1280.0, 720.0), (1920.0, 1080.0)] {
+        let mut rig = Rig::sized(width, height);
+        let mut open = false;
+        let mut ui = |ui: &mut Ui| {
+            let column = Rect::from_min_size(pos2(100.0, 100.0), vec2(400.0, 500.0));
+            controls::panel(ui, column, "column", |ui| {
+                controls::scroll(ui, |ui| {
+                    controls::group(ui, "First", 1, &mut open, |_| {});
+                });
+            });
+        };
+        rig.pass(vec![], &mut ui);
+        rig.key(Key::Tab, &mut ui);
+        let output = rig.pass(vec![], &mut ui);
+        let mut rings = 0;
+        for clipped in &output.shapes {
+            shapes(&clipped.shape, &mut |shape| {
+                if let Shape::Rect(ring) = shape
+                    && ring.stroke.color == theme::FOCUS
+                {
+                    rings += 1;
+                    let whole = ring.rect.expand(ring.stroke.width);
+                    assert!(
+                        clipped.clip_rect.contains_rect(whole),
+                        "{whole:?} is cut by {:?}",
+                        clipped.clip_rect
+                    );
+                }
+            });
+        }
+        assert_eq!(rings, 1);
+    }
+}
+
+#[test]
+fn a_folding_group_heading_shows_its_count_on_the_right_open_or_shut() {
+    for mut open in [false, true] {
+        let mut rig = Rig::new();
+        let mut head = Rect::NOTHING;
+        let output = rig.pass(vec![], |ui| {
+            head = controls::group(ui, "Group", 7, &mut open, |_| {}).rect;
+        });
+        let words = words_drawn(&output);
+        let (_, count, _) = words
+            .iter()
+            .find(|(text, ..)| text == "7")
+            .expect("the count is drawn");
+        assert!(head.contains_rect(*count), "{count:?} in {head:?}");
+        assert!(
+            head.right() - count.right() < 16.0,
+            "at the right end: {count:?} in {head:?}"
+        );
+    }
+}
+
+#[test]
+fn a_page_of_home_has_small_amber_capitals_over_its_title() {
+    for (page, over, title) in [
+        (Page::Worlds, "YOUR PLACES", "Worlds"),
+        (Page::NewWorld, "A FRESH START", "New World"),
+        (Page::Settings, "SETTINGS", "Settings"),
+    ] {
+        let (mut rig, mut home) = (Rig::new(), Home::default());
+        home.turn_to(page);
+        let output = rig.pass(vec![], |ui| {
+            home.show(ui, &home_view(None));
+        });
+        let words = words_drawn(&output);
+        let find = |wanted: &str| {
+            words
+                .iter()
+                .find(|(text, ..)| text == wanted)
+                .unwrap_or_else(|| panic!("{wanted} is not drawn"))
+        };
+        let (_, small, color) = find(over);
+        let (_, big, _) = find(title);
+        assert_eq!(*color, theme::ACCENT);
+        assert!(small.center().y < big.center().y);
+        assert!(small.height() < big.height());
+    }
+}
+
+#[test]
+fn a_panel_has_its_shadow_outside_it_and_its_lit_edge_and_makes_them_once() {
+    let mut rig = Rig::new();
+    let rect = Rect::from_min_size(pos2(200.0, 100.0), vec2(400.0, 300.0));
+    let mut ui = |ui: &mut Ui| controls::panel(ui, rect, "p", |_| {});
+    let first = meshes(&rig.pass(vec![], &mut ui));
+    let again = meshes(&rig.pass(vec![], &mut ui));
+    assert_eq!(first.len(), 2, "the shadow and the lit edge");
+    assert!(
+        first
+            .iter()
+            .zip(&again)
+            .all(|(a, b)| std::sync::Arc::ptr_eq(a, b)),
+        "a still panel makes no new mesh"
+    );
+    let (shadow, edge) = (&first[0], &first[1]);
+    assert!(shadow.is_valid() && edge.is_valid());
+    // Large under the panel, and none of it inside, where it would darken the glass.
+    assert!(shadow.calc_bounds().bottom() > rect.bottom() + 60.0);
+    // Inside, here: the panel less its border and its rounded corners.
+    let inside = |p: Pos2| {
+        let round = theme::corner::PANEL;
+        rect.shrink2(vec2(round, 1.0)).contains(p) || rect.shrink2(vec2(1.0, round)).contains(p)
+    };
+    assert!(shadow.vertices.iter().all(|v| !inside(v.pos)));
+    let lit = edge.calc_bounds();
+    assert!(rect.contains_rect(lit));
+    assert!(lit.bottom() < rect.top() + theme::corner::PANEL + 1.0);
+    assert!(edge.vertices.iter().all(|v| v.color == theme::LIT_EDGE));
+}
+
+#[test]
+fn only_the_primary_button_glows_orange_round_itself() {
+    for kind in [Kind::Primary, Kind::Plain, Kind::Danger] {
+        let mut rig = Rig::new();
+        let mut rect = Rect::NOTHING;
+        let output = rig.pass(vec![], |ui| {
+            ui.add_space(100.0);
+            rect = controls::button(ui, "Go", kind).rect;
+        });
+        // The glow is the only mesh that reaches well under the button.
+        let glows: Vec<_> = meshes(&output)
+            .into_iter()
+            .filter(|mesh| mesh.calc_bounds().bottom() > rect.bottom() + 20.0)
+            .collect();
+        assert_eq!(glows.len(), usize::from(kind == Kind::Primary), "{kind:?}");
+        for glow in glows {
+            let orange = |v: &egui::epaint::Vertex| v.color.r() >= v.color.g();
+            assert!(glow.vertices.iter().all(orange));
+            assert!(glow.vertices.iter().any(|v| v.color.r() > v.color.b()));
+        }
+    }
 }

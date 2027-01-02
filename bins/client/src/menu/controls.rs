@@ -93,6 +93,14 @@ fn sized_button(
     let painter = ui.painter();
     let lit = hover.clamp(0.0, 1.0);
     if kind == Kind::Primary {
+        painter.add(theme::cast(
+            painter.ctx(),
+            id.with("glow"),
+            shown,
+            round,
+            s,
+            &theme::BUTTON_GLOW,
+        ));
         theme::gradient(painter, shown, round * s, theme::ACCENT, theme::ACCENT_DEEP);
         // A band of light crosses once as the pointer arrives.
         if hovered && shine < 1.0 {
@@ -476,8 +484,15 @@ pub fn choice(ui: &mut Ui, selected: &mut usize, options: &[&str], label: &str) 
 }
 
 /// A group that folds open and shut: its heading, and what `add` draws under it while it is
-/// `open`. Returns the heading's response.
-pub fn group(ui: &mut Ui, title: &str, open: &mut bool, add: impl FnOnce(&mut Ui)) -> Response {
+/// `open`. The heading shows `count`, how many things the group holds, at its right end: `add` is
+/// not run while the group is shut, so the caller says. Returns the heading's response.
+pub fn group(
+    ui: &mut Ui,
+    title: &str,
+    count: usize,
+    open: &mut bool,
+    add: impl FnOnce(&mut Ui),
+) -> Response {
     let s = theme::unit(ui.ctx());
     let (rect, mut response) =
         ui.allocate_exact_size(vec2(ui.available_width(), 44.0 * s), Sense::click());
@@ -536,6 +551,16 @@ pub fn group(ui: &mut Ui, title: &str, open: &mut bool, add: impl FnOnce(&mut Ui
         heading,
         theme::TEXT,
     );
+    let number = theme::galley(
+        ui.painter(),
+        Face::Number,
+        11.0 * s,
+        theme::QUIET,
+        &count.to_string(),
+        f32::INFINITY,
+    );
+    let at = rect.right_center() - vec2(10.0 * s + number.size().x, number.size().y / 2.0);
+    ui.painter().galley(at, number, theme::QUIET);
     if response.has_focus() {
         theme::focus_ring(ui.painter(), rect, corner::ROW, s);
     }
@@ -795,15 +820,7 @@ impl Toasts {
         );
         inner.set_clip_rect(screen);
         inner.multiply_opacity(there);
-        inner.painter().add(theme::shadow(rect, corner::PANEL, s));
-        theme::boxed(
-            inner.painter(),
-            rect,
-            corner::PANEL,
-            theme::PANEL,
-            theme::LINE,
-            s,
-        );
+        theme::glass(inner.painter(), Id::unique("menu-toast-glass"), rect, s);
         let text_top = rect.center().y - message.size().y / 2.0;
         inner
             .painter()
@@ -848,14 +865,46 @@ impl Toasts {
 /// with Reduce motion it does so at once.
 pub fn scroll(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     let still = motion::reduce_motion(ui.ctx());
+    // The scroll area clips at its top and bottom: the first and the last control keep room there
+    // for the whole focus ring.
+    let ring = theme::ring_reach(theme::unit(ui.ctx()))
+        .ceil()
+        .min(f32::from(i8::MAX)) as i8;
+    let room = egui::Margin {
+        left: 0,
+        right: 0,
+        top: ring,
+        bottom: ring,
+    };
     ui.scope(|ui| {
         // A bar that is always the same width: a floating one grows under the pointer.
         ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .animated(!still)
+            .content_margin(room)
             .show(ui, add);
     });
+}
+
+/// A screen's title under its line of small amber capitals, `over`.
+pub fn heading(ui: &mut Ui, over: &str, title: &str) {
+    let s = theme::unit(ui.ctx());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0 * s), Sense::hover());
+    let painter = ui.painter();
+    let small = theme::capitals(painter, over, s);
+    let big = theme::galley(
+        painter,
+        Face::Title,
+        30.0 * s,
+        theme::TEXT,
+        title,
+        f32::INFINITY,
+    );
+    let small_at = pos2(rect.left(), rect.top() + 8.0 * s - small.size().y / 2.0);
+    let big_at = pos2(rect.left(), rect.top() + 34.0 * s - big.size().y / 2.0);
+    painter.galley(small_at, small, theme::ACCENT);
+    painter.galley(big_at, big, theme::TEXT);
 }
 
 /// A glass panel that fills `rect`, with its content laid out inside. `key` tells it from the
@@ -867,13 +916,10 @@ pub fn panel<R>(
     add: impl FnOnce(&mut Ui) -> R,
 ) -> R {
     let s = theme::unit(ui.ctx());
-    ui.painter().add(theme::shadow(rect, corner::PANEL, s));
-    theme::boxed(
+    theme::glass(
         ui.painter(),
+        ui.scope_id().with(("menu-glass", &key)),
         rect,
-        corner::PANEL,
-        theme::PANEL,
-        theme::LINE,
         s,
     );
     let mut inner = ui.new_child(
