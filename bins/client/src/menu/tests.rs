@@ -1,0 +1,702 @@
+//! The menus' controls, driven with made-up mouse and keyboard events.
+
+use egui::epaint::ClippedShape;
+use egui::{
+    Color32, Event, FullOutput, Key, Modifiers, PointerButton, Pos2, Rect, Shape, Ui, pos2, vec2,
+};
+
+use super::controls::{self, Kind, ListRow, Toasts};
+use super::test_page::TestPage;
+use super::{motion, theme};
+
+const FAMILIES: [theme::Face; 6] = [
+    theme::Face::Title,
+    theme::Face::Heading,
+    theme::Face::Body,
+    theme::Face::Strong,
+    theme::Face::Bold,
+    theme::Face::Number,
+];
+
+/// An egui context with the menus' fonts, in a window, on a clock of the test's own.
+struct Rig {
+    ctx: egui::Context,
+    size: egui::Vec2,
+    time: f64,
+}
+
+impl Rig {
+    fn new() -> Self {
+        Self::sized(1280.0, 720.0)
+    }
+
+    fn sized(width: f32, height: f32) -> Self {
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx);
+        Self {
+            ctx,
+            size: vec2(width, height),
+            time: 0.0,
+        }
+    }
+
+    fn input(&mut self, events: Vec<Event>) -> egui::RawInput {
+        self.time += 1.0 / 60.0;
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
+            time: Some(self.time),
+            focused: true,
+            events,
+            ..Default::default()
+        }
+    }
+
+    /// One frame of `ui` with `events`.
+    fn pass(&mut self, events: Vec<Event>, mut ui: impl FnMut(&mut Ui)) -> FullOutput {
+        let input = self.input(events);
+        let mut output = self.ctx.run_ui(input, |root| ui(root));
+        output.textures_delta.clear();
+        output
+    }
+
+    /// One frame of the test page.
+    fn page(&mut self, events: Vec<Event>, page: &mut TestPage) -> FullOutput {
+        let input = self.input(events);
+        let mut output = self.ctx.run_pass(input, |ctx| page.show(ctx));
+        output.textures_delta.clear();
+        output
+    }
+
+    /// A press and a release at `at`.
+    fn click(&mut self, at: Pos2, mut ui: impl FnMut(&mut Ui)) {
+        self.pass(vec![Event::PointerMoved(at), button(at, true)], &mut ui);
+        self.pass(vec![button(at, false)], &mut ui);
+        self.pass(vec![], &mut ui);
+    }
+
+    /// `key` pressed, and a frame after it.
+    fn key(&mut self, key: Key, mut ui: impl FnMut(&mut Ui)) {
+        self.pass(vec![press(key)], &mut ui);
+        self.pass(vec![], &mut ui);
+    }
+}
+
+fn button(pos: Pos2, pressed: bool) -> Event {
+    Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+fn press(key: Key) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+fn shapes(shape: &Shape, found: &mut impl FnMut(&Shape)) {
+    match shape {
+        Shape::Vec(list) => list.iter().for_each(|s| shapes(s, found)),
+        other => found(other),
+    }
+}
+
+/// Whether something has an outline of `color`: how a control with the focus is marked.
+fn outlined(output: &FullOutput, color: Color32) -> bool {
+    let mut seen = false;
+    for clipped in &output.shapes {
+        shapes(&clipped.shape, &mut |shape| {
+            if let Shape::Rect(rect) = shape {
+                seen |= rect.stroke.color == color && rect.stroke.width > 0.0;
+            }
+        });
+    }
+    seen
+}
+
+/// Where everything drawn is, to see whether anything moved.
+fn places(output: &FullOutput) -> Vec<Rect> {
+    output
+        .shapes
+        .iter()
+        .map(
+            |ClippedShape {
+                 shape, clip_rect, ..
+             }| shape.visual_bounding_rect().intersect(*clip_rect),
+        )
+        .filter(|rect| rect.is_positive())
+        .collect()
+}
+
+#[test]
+fn the_menu_fonts_are_in_families_of_their_own_with_eguis_behind_them() {
+    let ctx = egui::Context::default();
+    let plain = egui::FontDefinitions::default();
+    let style = ctx.global_style();
+    let mut rig = Rig {
+        ctx: ctx.clone(),
+        size: vec2(1280.0, 720.0),
+        time: 0.0,
+    };
+    theme::install_fonts(&ctx);
+    rig.pass(vec![], |_| {});
+    let fonts = ctx.fonts(|f| f.definitions().clone());
+    // The F1 panel draws with these two and the style: none of it changed.
+    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        assert_eq!(fonts.families[&family], plain.families[&family]);
+    }
+    assert_eq!(*ctx.global_style(), *style);
+    for face in FAMILIES {
+        let id = face.font(16.0);
+        let family = &fonts.families[&id.family];
+        assert!(
+            !plain.font_data.contains_key(&family[0]),
+            "{face:?}: its own font first"
+        );
+        // Behind it, egui's own for the letters it does not have.
+        let fallback = match face {
+            theme::Face::Number => egui::FontFamily::Monospace,
+            _ => egui::FontFamily::Proportional,
+        };
+        assert_eq!(family[1..], plain.families[&fallback], "{face:?}");
+        assert!(ctx.fonts_mut(|f| f.has_glyphs(&id, "Aaé0123")), "{face:?}");
+    }
+    assert!(
+        theme::LICENCES
+            .iter()
+            .all(|(_, text)| text.contains("SIL OPEN FONT LICENSE"))
+    );
+}
+
+#[test]
+fn the_menu_fonts_are_still_there_after_a_device_replacement() {
+    let mut rig = Rig::new();
+    rig.pass(vec![], |_| {});
+    let families = |ctx: &egui::Context| ctx.fonts(|f| f.definitions().families.clone());
+    let before = families(&rig.ctx);
+    for generation in 1..=2 {
+        render::resend_egui_textures(&rig.ctx, generation);
+        let output = rig.pass(vec![], |ui| {
+            ui.label(egui::RichText::new("Title").font(theme::Face::Title.font(30.0)));
+        });
+        assert_eq!(families(&rig.ctx), before);
+        assert!(!output.shapes.is_empty());
+    }
+}
+
+#[test]
+fn a_button_works_with_the_mouse_and_the_keyboard_and_shows_the_focus() {
+    let mut rig = Rig::new();
+    let (mut first, mut second, mut rect) = (0, 0, Rect::NOTHING);
+    let mut ui = |ui: &mut Ui| {
+        let a = controls::button(ui, "First", Kind::Primary);
+        let b = controls::small_button(ui, "Second", Kind::Danger);
+        controls::keep_focus(ui, &a);
+        rect = a.rect;
+        first += i32::from(a.clicked());
+        second += i32::from(b.clicked());
+    };
+    let output = rig.pass(vec![], &mut ui);
+    assert!(
+        !outlined(&output, theme::FOCUS),
+        "nothing has the focus yet"
+    );
+    let centre = Rect::from_min_size(pos2(8.0, 8.0), vec2(20.0, 42.0)).center();
+    rig.click(centre, &mut ui);
+    // An arrow gives the first control the focus, and the arrows then move it.
+    rig.key(Key::Escape, &mut ui);
+    rig.key(Key::ArrowDown, &mut ui);
+    let output = rig.pass(vec![], &mut ui);
+    assert!(outlined(&output, theme::FOCUS));
+    rig.key(Key::Enter, &mut ui);
+    rig.key(Key::ArrowDown, &mut ui);
+    rig.key(Key::Enter, &mut ui);
+    rig.key(Key::Space, &mut ui);
+    assert!(rect.contains(centre));
+    assert_eq!((first, second), (2, 2));
+}
+
+#[test]
+fn a_field_takes_typing_and_up_and_down_leave_it() {
+    for number in [false, true] {
+        let mut rig = Rig::new();
+        let mut text = String::new();
+        let (mut rect, mut on_button) = (Rect::NOTHING, false);
+        let mut ui = |ui: &mut Ui| {
+            let field = if number {
+                controls::number_field(ui, &mut text, "Seed")
+            } else {
+                controls::field(ui, &mut text, "Name")
+            };
+            let under = controls::button(ui, "Under", Kind::Plain);
+            rect = field.rect;
+            on_button = under.has_focus();
+        };
+        rig.pass(vec![], &mut ui);
+        // The mouse.
+        rig.click(pos2(100.0, 30.0), &mut ui);
+        rig.pass(vec![Event::Text("ab".into())], &mut ui);
+        // The keyboard: away with Esc, back with Tab.
+        rig.key(Key::Escape, &mut ui);
+        rig.key(Key::Tab, &mut ui);
+        let output = rig.pass(vec![press(Key::End), Event::Text("c".into())], &mut ui);
+        assert!(
+            outlined(&output, theme::ACCENT),
+            "the field with the focus is marked"
+        );
+        rig.key(Key::ArrowDown, &mut ui);
+        assert!(rect.contains(pos2(100.0, 30.0)));
+        assert!(on_button, "down leaves the field");
+        assert_eq!(text, "abc");
+    }
+}
+
+#[test]
+fn a_switch_works_with_the_mouse_and_the_keyboard() {
+    let mut rig = Rig::new();
+    let mut on = false;
+    let mut centre = Pos2::ZERO;
+    rig.pass(vec![], |ui| {
+        centre = controls::switch(ui, &mut on, "x").rect.center()
+    });
+    rig.click(centre, |ui| {
+        controls::switch(ui, &mut on, "x");
+    });
+    assert!(on, "a click");
+    let mut ui = |ui: &mut Ui| {
+        controls::switch(ui, &mut on, "x");
+    };
+    rig.key(Key::Escape, &mut ui);
+    rig.key(Key::Tab, &mut ui);
+    assert!(outlined(&rig.pass(vec![], &mut ui), theme::FOCUS));
+    rig.key(Key::Enter, &mut ui);
+    assert!(!on, "Enter");
+}
+
+#[test]
+fn a_slider_works_with_the_mouse_and_the_keyboard() {
+    let mut rig = Rig::new();
+    let mut value = 5.0;
+    let mut rect = Rect::NOTHING;
+    fn draw(ui: &mut Ui, value: &mut f32) -> Rect {
+        controls::slider(ui, value, 0.0..=10.0, 1.0, "x", |v| format!("{v:.0}")).rect
+    }
+    rig.pass(vec![], |ui| rect = draw(ui, &mut value));
+    // A click past the track's end is the most.
+    let end = pos2(rect.left() + 160.0, rect.center().y);
+    rig.click(end, |ui| {
+        draw(ui, &mut value);
+    });
+    assert_eq!(value, 10.0);
+    let mut ui = |ui: &mut Ui| {
+        draw(ui, &mut value);
+    };
+    rig.key(Key::ArrowLeft, &mut ui);
+    rig.key(Key::ArrowLeft, &mut ui);
+    assert!(outlined(&rig.pass(vec![], &mut ui), theme::FOCUS));
+    assert_eq!(value, 8.0, "the arrows step it");
+    rig.key(Key::ArrowRight, |ui| {
+        draw(ui, &mut value);
+    });
+    assert_eq!(value, 9.0);
+    // By the keyboard alone, from nothing.
+    let mut ui = |ui: &mut Ui| {
+        draw(ui, &mut value);
+    };
+    rig.key(Key::Escape, &mut ui);
+    rig.key(Key::Tab, &mut ui);
+    rig.key(Key::ArrowLeft, &mut ui);
+    assert_eq!(value, 8.0);
+}
+
+#[test]
+fn a_choice_row_works_with_the_mouse_and_the_keyboard() {
+    let mut rig = Rig::new();
+    let mut chosen = 0;
+    let mut rect = Rect::NOTHING;
+    fn draw(ui: &mut Ui, chosen: &mut usize) -> Rect {
+        controls::choice(ui, chosen, &["Low", "Medium", "High"], "x").rect
+    }
+    rig.pass(vec![], |ui| rect = draw(ui, &mut chosen));
+    rig.click(pos2(rect.right() - 8.0, rect.center().y), |ui| {
+        draw(ui, &mut chosen);
+    });
+    assert_eq!(chosen, 2);
+    let mut seen = Vec::new();
+    for key in [
+        Key::ArrowLeft,
+        Key::ArrowLeft,
+        Key::ArrowLeft,
+        Key::ArrowRight,
+        Key::Enter,
+        Key::Enter,
+    ] {
+        rig.key(key, |ui| {
+            draw(ui, &mut chosen);
+        });
+        seen.push(chosen);
+    }
+    assert_eq!(
+        seen,
+        [1, 0, 0, 1, 2, 0],
+        "the arrows stop at the ends; Enter goes round"
+    );
+    assert!(outlined(
+        &rig.pass(vec![], |ui| {
+            draw(ui, &mut chosen);
+        }),
+        theme::FOCUS
+    ));
+}
+
+#[test]
+fn a_folding_group_works_with_the_mouse_and_the_keyboard() {
+    let mut rig = Rig::new();
+    let mut open = false;
+    let (mut head, mut inside) = (Rect::NOTHING, false);
+    let mut ui = |ui: &mut Ui| {
+        inside = false;
+        head = controls::group(ui, "Group", &mut open, |ui| {
+            ui.label("within");
+            inside = true;
+        })
+        .rect;
+    };
+    rig.pass(vec![], &mut ui);
+    rig.click(pos2(50.0, 30.0), &mut ui);
+    for _ in 0..60 {
+        rig.pass(vec![], &mut ui);
+    }
+    rig.key(Key::Escape, &mut ui);
+    rig.key(Key::Tab, &mut ui);
+    assert!(outlined(&rig.pass(vec![], &mut ui), theme::FOCUS));
+    assert!(head.contains(pos2(50.0, 30.0)));
+    assert!(open && inside, "a click opened it");
+    rig.key(Key::Enter, |ui| {
+        controls::group(ui, "Group", &mut open, |_| {});
+    });
+    assert!(!open, "Enter shut it");
+}
+
+/// A group keeps its state under its heading's id, so shutting the group above must not change it.
+#[test]
+fn a_folding_group_keeps_its_id_when_the_group_above_it_shuts() {
+    let mut rig = Rig::new();
+    let mut open = [true, false];
+    let below = |rig: &mut Rig, open: &mut [bool; 2]| {
+        let mut id = None;
+        rig.pass(vec![], |ui| {
+            let [above, under] = open;
+            controls::group(ui, "Above", above, |ui| {
+                ui.label("within");
+            });
+            id = Some(controls::group(ui, "Below", under, |_| {}).id);
+        });
+        id
+    };
+    let before = below(&mut rig, &mut open);
+    open[0] = false;
+    for _ in 0..60 {
+        below(&mut rig, &mut open);
+    }
+    assert_eq!(below(&mut rig, &mut open), before);
+}
+
+#[test]
+fn a_list_row_works_with_the_mouse_and_the_keyboard() {
+    let mut rig = Rig::new();
+    let mut chosen = 0;
+    let mut ui = |ui: &mut Ui| {
+        let row = ListRow {
+            title: "Home hills",
+            detail: "Played today",
+            number: "100 km",
+            picture: None,
+            selected: false,
+            place: 0,
+        };
+        chosen += i32::from(controls::list_row(ui, 0, &row).clicked());
+    };
+    // The row has arrived, so its ring is not faded.
+    for _ in 0..60 {
+        rig.pass(vec![], &mut ui);
+    }
+    rig.click(pos2(200.0, 40.0), &mut ui);
+    rig.key(Key::Escape, &mut ui);
+    rig.key(Key::Tab, &mut ui);
+    assert!(outlined(&rig.pass(vec![], &mut ui), theme::FOCUS));
+    rig.key(Key::Enter, &mut ui);
+    assert_eq!(chosen, 2);
+}
+
+#[test]
+fn a_toast_offers_its_action_once_and_leaves_by_itself() {
+    let mut rig = Rig::new();
+    let mut toasts = Toasts::default();
+    let mut chosen = 0;
+    for by_mouse in [true, false] {
+        toasts.push("World deleted", Some("Undo"));
+        let mut ui = |ui: &mut Ui| chosen += i32::from(toasts.show(ui));
+        for _ in 0..60 {
+            rig.pass(vec![], &mut ui);
+        }
+        if by_mouse {
+            // The button is at the toast's right end.
+            let output = rig.pass(vec![], &mut ui);
+            let toast = places(&output)
+                .into_iter()
+                .fold(Rect::NOTHING, |all, r| all.union(r));
+            let at = pos2(640.0 + 70.0, 720.0 - 50.0);
+            assert!(toast.contains(at), "{toast:?}");
+            rig.click(at, &mut ui);
+        } else {
+            rig.key(Key::Tab, &mut ui);
+            rig.key(Key::Enter, &mut ui);
+        }
+        for _ in 0..60 {
+            rig.pass(vec![], &mut ui);
+        }
+        assert!(!toasts.is_up(), "gone once chosen");
+    }
+    assert_eq!(chosen, 2);
+    toasts.push("World saved", None);
+    let seconds = motion::TOAST_STAYS + 1.0;
+    for _ in 0..(seconds * 60.0) as u32 {
+        rig.pass(vec![], |ui| {
+            toasts.show(ui);
+        });
+    }
+    assert!(!toasts.is_up(), "gone after its time");
+}
+
+/// Draws `ui` until it rests, gives it `events` (the change), and says whether anything drawn
+/// moved after the first frame that shows the change.
+fn moves_after(reduce: bool, events: Vec<Vec<Event>>, mut ui: impl FnMut(&mut Ui, usize)) -> bool {
+    let mut rig = Rig::new();
+    motion::set_reduce_motion(&rig.ctx, reduce);
+    for _ in 0..90 {
+        rig.pass(vec![], |root| ui(root, 0));
+    }
+    let mut first = Vec::new();
+    for (step, events) in events.into_iter().enumerate() {
+        first = places(&rig.pass(events, |root| ui(root, step + 1)));
+    }
+    let step = usize::MAX;
+    (0..90).any(|_| places(&rig.pass(vec![], |root| ui(root, step))) != first)
+}
+
+#[test]
+fn with_reduce_motion_no_control_moves() {
+    let at = |x: f32, y: f32| pos2(x, y);
+    let hover = |p: Pos2| vec![vec![Event::PointerMoved(p)]];
+    let click = |p: Pos2| {
+        vec![
+            vec![Event::PointerMoved(p), button(p, true)],
+            vec![button(p, false)],
+        ]
+    };
+    // Each control, with a change that sets it moving when motion is on.
+    type Case = (
+        &'static str,
+        Vec<Vec<Event>>,
+        Box<dyn FnMut(&mut Ui, usize)>,
+    );
+    let cases = || -> Vec<Case> {
+        let mut on = false;
+        let mut value = 0.0;
+        let mut chosen = 0;
+        let mut open = false;
+        let mut toasts = Toasts::default();
+        vec![
+            (
+                "button",
+                hover(at(30.0, 30.0)),
+                Box::new(|ui: &mut Ui, _| {
+                    controls::button(ui, "Button", Kind::Primary);
+                }),
+            ),
+            (
+                "switch",
+                click(at(20.0, 20.0)),
+                Box::new(move |ui: &mut Ui, _| {
+                    controls::switch(ui, &mut on, "x");
+                }),
+            ),
+            (
+                "slider",
+                click(at(120.0, 20.0)),
+                Box::new(move |ui: &mut Ui, _| {
+                    controls::slider(ui, &mut value, 0.0..=10.0, 1.0, "x", |_| String::new());
+                }),
+            ),
+            (
+                "choice row",
+                click(at(150.0, 22.0)),
+                Box::new(move |ui: &mut Ui, _| {
+                    controls::choice(ui, &mut chosen, &["Low", "Medium", "High"], "x");
+                }),
+            ),
+            (
+                "folding group",
+                click(at(50.0, 30.0)),
+                Box::new(move |ui: &mut Ui, _| {
+                    controls::group(ui, "Group", &mut open, |ui| {
+                        controls::button(ui, "Within", Kind::Plain);
+                    });
+                    controls::button(ui, "Under", Kind::Plain);
+                }),
+            ),
+            (
+                "list row",
+                vec![vec![]],
+                Box::new(|ui: &mut Ui, step| {
+                    // The row arrives as the change.
+                    if step > 0 {
+                        let row = ListRow {
+                            title: "Home hills",
+                            detail: "Played today",
+                            number: "100 km",
+                            picture: None,
+                            selected: false,
+                            place: 2,
+                        };
+                        controls::list_row(ui, 0, &row);
+                    }
+                }),
+            ),
+            (
+                "toast",
+                vec![vec![]],
+                Box::new(move |ui: &mut Ui, step| {
+                    if step == 1 {
+                        toasts.push("World deleted", Some("Undo"));
+                    }
+                    toasts.show(ui);
+                }),
+            ),
+            (
+                "screen",
+                vec![vec![]],
+                Box::new(|ui: &mut Ui, step| {
+                    controls::screen(ui, "s", step > 0, |ui| {
+                        controls::button(ui, "On it", Kind::Plain);
+                    });
+                }),
+            ),
+        ]
+    };
+    for (name, events, ui) in cases() {
+        assert!(
+            !moves_after(true, events, ui),
+            "{name} moved with Reduce motion on"
+        );
+    }
+    for (name, events, ui) in cases() {
+        assert!(
+            moves_after(false, events, ui),
+            "{name} should move with it off, or the check is blind"
+        );
+    }
+}
+
+#[test]
+fn the_test_page_shows_every_control_and_the_keyboard_reaches_them() {
+    let mut rig = Rig::new();
+    let mut page = TestPage::default();
+    for _ in 0..90 {
+        rig.page(vec![], &mut page);
+    }
+    let mut reached = std::collections::HashSet::new();
+    for _ in 0..40 {
+        rig.page(vec![press(Key::Tab)], &mut page);
+        rig.page(vec![], &mut page);
+        reached.extend(rig.ctx.memory(|m| m.focused()));
+    }
+    // Three buttons, two fields, two switches, a slider, a choice row, three groups, what is in
+    // the open one (a switch and a button), three list rows and two buttons under them.
+    assert!(reached.len() >= 19, "{}", reached.len());
+}
+
+#[test]
+fn escape_goes_back_from_the_test_pages_second_screen() {
+    let mut rig = Rig::new();
+    let mut page = TestPage {
+        second: true,
+        ..TestPage::default()
+    };
+    rig.page(vec![], &mut page);
+    rig.page(vec![press(Key::Escape)], &mut page);
+    assert!(!page.second);
+}
+
+#[test]
+fn the_test_page_stays_inside_windows_from_16_10_to_21_9() {
+    for (width, height) in [
+        (1280.0, 720.0),
+        (1280.0, 800.0),
+        (3440.0, 1440.0),
+        (960.0, 600.0),
+    ] {
+        let mut rig = Rig::sized(width, height);
+        let mut page = TestPage::default();
+        for _ in 0..90 {
+            rig.page(vec![], &mut page);
+        }
+        let output = rig.page(vec![], &mut page);
+        let window = Rect::from_min_size(Pos2::ZERO, vec2(width, height));
+        for clipped in &output.shapes {
+            shapes(&clipped.shape, &mut |shape| {
+                // An empty field draws a text with nothing in it, which is nowhere.
+                if let Shape::Text(text) = shape
+                    && !text.galley.job.text.is_empty()
+                {
+                    let rect = text.visual_bounding_rect();
+                    assert!(
+                        window.expand(1.0).contains_rect(rect),
+                        "{:?} at {rect:?} in {width}x{height}",
+                        text.galley.job.text
+                    );
+                }
+            });
+        }
+    }
+}
+
+#[test]
+fn a_measure_reports_the_frames_with_no_menu_and_then_with_the_full_one() {
+    let mut test = super::MenuTest::parse(["--frames", "3"].map(String::from).into_iter()).unwrap();
+    assert_eq!(test.page.open, [true; 3], "a full menu has its groups open");
+    let measure = test.measure.as_mut().unwrap();
+    let frame = super::measure::Frame {
+        egui: 0.5,
+        ..Default::default()
+    };
+    let mut report = None;
+    let mut with_page = 0;
+    for _ in 0..10_000 {
+        with_page += u32::from(measure.shows_page());
+        report = measure.record(frame);
+        if report.is_some() {
+            break;
+        }
+    }
+    let report = report.unwrap();
+    assert!(report.contains("no menu, 3 frames"), "{report}");
+    assert!(report.contains("full menu, 3 frames"), "{report}");
+    assert!(report.contains("not measured"), "no GPU timers: {report}");
+    assert!(with_page > 0);
+    assert!(super::MenuTest::parse(["--frames", "x"].map(String::from).into_iter()).is_err());
+    assert!(super::MenuTest::parse(["more"].map(String::from).into_iter()).is_err());
+    assert!(
+        super::MenuTest::parse(std::iter::empty())
+            .unwrap()
+            .measure
+            .is_none()
+    );
+}

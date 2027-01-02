@@ -118,6 +118,13 @@ All three are under the SIL Open Font Licence 1.1. The game ships the font files
 - Between the menu and a World, blocks close over the screen and open again, about 1 s.
 - A picture stays 9 s and fades to the next in 1.3 s.
 - **Reduce motion** stops drifting, dust, the intro and the block wipe, and makes screen changes immediate. Fades between pictures stay.
+- **Reduce motion** is `reduce_motion = true` in `settings.toml`, until the Settings screen has it.
+
+### Shared controls
+
+The fonts, colours, movement and controls are the `menu` module of the client (`bins/client/src/menu/`). Every screen uses them. To try each control with the mouse and the keyboard, run `client menu-test`. F1 shows the debug panel over it. The page changes no saved setting and opens no Save.
+
+`client menu-test --frames 600` prints what a full menu costs in a frame, then closes. `client menu-test --shots <folder>` saves pictures of the page and of each control at rest, focused and under the pointer, then closes.
 
 ## Rules for every screen
 
