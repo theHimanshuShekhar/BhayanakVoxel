@@ -88,6 +88,8 @@ pub(crate) struct Menus {
     pub world_dir: Option<PathBuf>,
     /// A write that failed in play, and when it last did.
     pub warning: Option<(String, Instant)>,
+    /// The World has no Save at all, for want of a folder to keep it in.
+    pub not_kept: bool,
 }
 
 impl Menus {
@@ -105,7 +107,22 @@ impl Menus {
             data_root,
             world_dir: None,
             warning: None,
+            not_kept: false,
         }
+    }
+
+    /// What is wrong with the saving of the World, said over it: for as long as the World has no
+    /// Save, and for a while after a write that failed.
+    pub fn world_warning(&self) -> Option<String> {
+        if self.not_kept {
+            return Some(
+                "This World is not being saved: there is no folder for Worlds on this machine."
+                    .into(),
+            );
+        }
+        self.warning
+            .as_ref()
+            .map(|(why, _)| format!("Your World could not be saved: {why}"))
     }
 
     /// Whether the menus have the mouse and the keys, and the World does not.
@@ -225,6 +242,8 @@ impl App {
             &self.settings.to_text(),
         )
         .map(|launch| SaveLaunch { which, ..launch });
+        self.menus.not_kept =
+            launch.is_none() && self.flight_run.is_none() && self.menu_test.is_none();
         let script = self.flight_run.as_ref().map(|run| run.script.clone());
         let loading_progress: ProgressHandle = Arc::new(Mutex::new(LoadProgress::new()));
         let progress = loading_progress.clone();
@@ -276,6 +295,7 @@ impl App {
         self.save_costs = SaveFrameCosts::default();
         self.menus.world_dir = None;
         self.menus.warning = None;
+        self.menus.not_kept = false;
         self.menus.panel = false;
     }
 
@@ -324,6 +344,9 @@ impl App {
         }
         self.leave_save();
         if self.menus.unsaved.is_none() {
+            // The server is gone: a World left here would be polled once more before the window
+            // ends, and that is an error.
+            self.drop_world();
             return true;
         }
         // The World is closed all but for the write: Home says so.
@@ -406,7 +429,10 @@ impl App {
                 self.retry_unsaved();
             }
             Choice::Discard => {
-                self.menus.unsaved = None;
+                // Not a drop, which would try to write it all once more.
+                if let Some(unsaved) = self.menus.unsaved.take() {
+                    unsaved.save.discard();
+                }
                 self.menus.stale = true;
             }
             Choice::Quit => return true,
@@ -532,7 +558,7 @@ impl App {
                     choice = home::in_world(ui);
                 });
         }
-        if let (Screen::World, Some((warning, _))) = (menus.screen, &menus.warning) {
+        if let (Screen::World, Some(warning)) = (menus.screen, menus.world_warning()) {
             let s = menu::theme::unit(ctx);
             egui::Area::new(egui::Id::unique("save-warning"))
                 .order(egui::Order::Foreground)
@@ -540,10 +566,7 @@ impl App {
                 .interactable(false)
                 .show(ctx, |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.colored_label(
-                            menu::theme::DANGER,
-                            format!("Your World could not be saved: {warning}"),
-                        );
+                        ui.colored_label(menu::theme::DANGER, warning);
                     });
                 });
         }

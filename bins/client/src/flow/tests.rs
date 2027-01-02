@@ -132,6 +132,9 @@ fn closing_the_window_right_after_an_edit_keeps_the_edit() {
     // No frame between the Edit and the close: the server has not had a tick to take it in.
     dig(&mut app);
     assert!(app.close_requested());
+    // The window's loop polls once more before it ends (`about_to_wait`): no error comes of it.
+    assert!(app.poll_loading().and_then(|()| app.poll_server()).is_ok());
+    assert!(app.world.is_none() && app.error.is_none());
     let saved = on_disk(&dir);
     assert_eq!(saved.last_seq, 1);
     assert!(!saved.bricks.is_empty() || !saved.journal.is_empty());
@@ -308,6 +311,88 @@ fn a_world_that_cannot_be_saved_is_kept_and_the_screen_says_so() {
     let saved = on_disk(&dir);
     assert_eq!(saved.last_seq, 1);
     assert_eq!(saved.journal.len(), 1);
+}
+
+#[test]
+fn losing_the_changes_writes_none_of_them_and_the_world_opens_again() {
+    let root = data_root("lose");
+    let mut app = at_home(&root);
+    let planet = PlanetConfig::pinned();
+    app.enter(planet, new_world("Lose"));
+    wait_for_the_world(&mut app);
+    let dir = the_world_dir(&app);
+    stand(&mut app);
+    let database = app.save.as_ref().unwrap().database().to_path_buf();
+    break_writes(&database);
+    dig(&mut app);
+    app.go_home();
+    assert!(app.menus.unsaved.is_some());
+    // The disk is well again before the player chooses: still nothing more is written.
+    mend_writes(&database);
+    assert!(!app.choose(Choice::Discard, true));
+    assert!(app.menus.unsaved.is_none());
+    app.enter(planet, Which::World(dir.clone()));
+    wait_for_the_world(&mut app);
+    app.go_home();
+    let saved = on_disk(&dir);
+    assert_eq!(saved.last_seq, 0);
+    assert!(saved.journal.is_empty() && saved.bricks.is_empty());
+}
+
+#[test]
+fn a_change_of_planet_whose_save_cannot_be_written_goes_home_and_keeps_it() {
+    let root = data_root("change");
+    let mut app = at_home(&root);
+    let planet = PlanetConfig::pinned();
+    app.enter(planet, new_world("Change"));
+    wait_for_the_world(&mut app);
+    let dir = the_world_dir(&app);
+    stand(&mut app);
+    let database = app.save.as_ref().unwrap().database().to_path_buf();
+    break_writes(&database);
+    dig(&mut app);
+    app.start_planet(PlanetConfig {
+        seed: planet.seed.wrapping_add(1),
+        ..planet
+    });
+    assert_eq!(app.menus.screen, Screen::Home);
+    assert!(app.loading.is_none() && app.world.is_none());
+    assert!(app.menus.unsaved.is_some());
+    assert_eq!(save::list(&root).unwrap().len(), 1, "no Save of the other");
+    mend_writes(&database);
+    assert!(app.retry_unsaved());
+    assert_eq!(on_disk(&dir).last_seq, 1);
+}
+
+#[test]
+fn the_game_does_not_end_while_a_save_is_being_made() {
+    let mut loads = Loads::default();
+    let (making, is_making) = mpsc::channel();
+    let made = Arc::new(AtomicBool::new(false));
+    let done = Arc::clone(&made);
+    let _result = loads.start(move |stop| {
+        let _gate = stop.gate.lock().unwrap();
+        making.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        done.store(true, Ordering::SeqCst);
+        Ok(())
+    });
+    is_making.recv().unwrap();
+    loads.end();
+    assert!(made.load(Ordering::SeqCst));
+}
+
+#[test]
+fn a_world_with_no_folder_to_be_saved_in_says_so_for_as_long_as_it_is_up() {
+    let mut app = at_home(&data_root("no-folder"));
+    app.menus.data_root = None;
+    app.enter(PlanetConfig::pinned(), new_world("Unkept"));
+    app.step_menus(60.0);
+    let warning = app.menus.world_warning().expect("a warning");
+    assert!(warning.contains("not being saved"), "{warning}");
+    app.go_home();
+    assert_eq!(app.menus.world_warning(), None);
+    app.loads.join();
 }
 
 /// A figure of this process from `/proc`, such as `VmRSS:` (KiB) or `Threads:`.
