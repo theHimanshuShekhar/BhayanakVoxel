@@ -72,13 +72,13 @@ const TREAD: [i32; 3] = [0, 1, 0];
 #[test]
 fn far_ground_turned_from_the_sun_only_by_its_faces_is_lit() {
     let scene = Scene::new(&slope_store(), None);
-    // At 128 pixels a Voxel 46 Voxels off covers 2 of them, and one farther, fewer.
+    // At 128 pixels a Voxel 92 Voxels off covers one of them, and one farther, less.
     let camera = Camera::looking_at([-50.0, 40.0, 32.0], [64.0, 12.0, 32.0]);
     let pixels = weights(&scene, &camera, 128);
     let risers: Vec<f32> = pixels
         .iter()
         .filter_map(|(w, hit)| {
-            hit.filter(|h| h.normal == RISER && h.t >= 48.0 && h.voxel[0] > 0)
+            hit.filter(|h| h.normal == RISER && h.t >= 92.0 && h.voxel[0] > 0)
                 .map(|_| *w)
         })
         .collect();
@@ -93,8 +93,8 @@ fn far_ground_turned_from_the_sun_only_by_its_faces_is_lit() {
 
 #[test]
 fn a_near_riser_keeps_its_shaded_side() {
-    // Where a Voxel covers 6 pixels or more, a face turned from the sun gets nothing, exactly as
-    // before. At 256 pixels that is 30 Voxels off or less.
+    // Where a Voxel covers 2 pixels or more, a face turned from the sun gets nothing, exactly as
+    // before. At 256 pixels that is 91 Voxels off or less.
     let scene = Scene::new(&slope_store(), None);
     let camera = Camera::looking_at([4.0, 7.0, 32.0], [24.0, 5.0, 32.0]);
     let pixels = weights(&scene, &camera, 256);
@@ -171,14 +171,14 @@ fn a_block_drawn_too_coarse_is_lit_like_the_ground_beside_it() {
     // A low eye, so that about half the pixels are risers.
     let camera = Camera::looking_at([-64.0, 56.0, 64.0], [96.0, 28.0, 64.0]);
     let pixels = weights(&scene, &camera, 256);
-    // From 100 to 230 Voxels off a level-0 Voxel covers less than 2 pixels and a level-3 one more
-    // than 6. Not the 16 Voxels each side of the seam.
+    // From 185 to 300 Voxels off a level-0 Voxel covers less than a pixel and a level-3 one more
+    // than 4. Not the 16 Voxels each side of the seam.
     let mean = |level: u32, across: std::ops::Range<i32>| -> f64 {
         let half: Vec<f32> = pixels
             .iter()
             .filter_map(|(w, hit)| {
                 hit.filter(|h| {
-                    (100.0..=230.0).contains(&h.t)
+                    (185.0..=300.0).contains(&h.t)
                         && h.voxel[0] >= 32
                         && across.contains(&h.voxel[2])
                 })
@@ -201,6 +201,55 @@ fn a_block_drawn_too_coarse_is_lit_like_the_ground_beside_it() {
         (0.8..=1.2).contains(&(coarse / fine)),
         "sun: level 0 {fine:.3}, level 3 {coarse:.3}"
     );
+}
+
+/// A slope falling toward +x, one Voxel in twelve: it faces the sun, and so do its risers.
+fn gentle_store() -> BrickStore {
+    let mut store = BrickStore::new();
+    for x in -32..320_i32 {
+        for z in -96..96 {
+            let top = (-x).div_euclid(12);
+            for y in top - 4..=top {
+                store.set(VoxelCoord([x, y, z]), Some(STONE));
+            }
+        }
+    }
+    store
+}
+
+#[test]
+fn a_gentle_slope_at_a_low_sun_is_evenly_lit_from_step_to_step() {
+    // A normal from a small window is flat between two steps and tilted at each one, and under an
+    // 11 degree sun the cosine on it swings from 0.19 to twice that: lines along the slope.
+    let scene = Scene::new(&gentle_store(), None);
+    // From uphill, so only treads are seen. At 256 pixels a Voxel 183 Voxels off covers one.
+    let camera = Camera::looking_at([-190.0, 120.0, 0.0], [90.0, -8.0, 0.0]);
+    const SIZE: u32 = 256;
+    let mut gpu = Offscreen::new(SIZE, SIZE, &scene).unwrap();
+    gpu.set_sun(sun(11.0));
+    gpu.set_sun_and_sky_only(true);
+    gpu.render_upscaled(&camera);
+    let signals = gpu.read_light_signals();
+    // The sun's weight summed, and the pixels, at each place along a step.
+    let mut places = [(0.0_f64, 0_u32); 12];
+    for i in 0..SIZE * SIZE {
+        let Some(hit) = trace(&scene, &pixel_ray(&camera, (i % SIZE, i / SIZE), SIZE)) else {
+            continue;
+        };
+        let (x, z) = (hit.voxel[0], hit.voxel[2]);
+        if hit.t < 190.0 || !(20..290).contains(&x) || !(-70..70).contains(&z) {
+            continue;
+        }
+        let place = &mut places[x.rem_euclid(12) as usize];
+        place.0 += f64::from(signals[i as usize][3]);
+        place.1 += 1;
+    }
+    assert!(places.iter().all(|p| p.1 > 100), "{places:?}");
+    let means = places.map(|(sum, count)| sum / f64::from(count));
+    let least = means.iter().copied().fold(f64::MAX, f64::min);
+    let most = means.iter().copied().fold(0.0, f64::max);
+    println!("sun along a step: {least:.3} to {most:.3}");
+    assert!(least > 0.0 && most / least <= 1.2, "{means:.3?}");
 }
 
 /// A floor (top at y = 1) with a wall 5 Voxels thick and, beside it, one 1 Voxel thick, both 24
@@ -456,8 +505,24 @@ fn a_grassy_slope_keeps_its_brightness_across_the_level_borders() {
             wrong.push(line);
         }
     }
-    // Near the camera the grass keeps its own shading, darker than the smooth surface's.
-    let (near, near_bright) = slope_light(&grass_slope(0), 8.0);
-    println!("level 0 near: sun {near:.3}, brightness {near_bright:.4}");
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn near_grass_keeps_its_own_shading() {
+    // The same grass seen from near and from farther, both where a Voxel covers more than 2 pixels:
+    // its blades shade it as much, and it stays darker than where it is lit as the ground under it.
+    let scene = grass_slope(0);
+    let (close, _) = slope_light(&scene, 8.0);
+    let (middle, _) = slope_light(&scene, 2.5);
+    let (far, _) = slope_light(&scene, 1.0);
+    println!("sun on grass at 8, 2.5 and 1 px: {close:.3}, {middle:.3}, {far:.3}");
+    assert!(
+        (0.85..=1.18).contains(&(middle / close)),
+        "{close:.3} at 8 px, {middle:.3} at 2.5 px"
+    );
+    assert!(
+        middle < 0.8 * far,
+        "{middle:.3} at 2.5 px, {far:.3} at 1 px"
+    );
 }
