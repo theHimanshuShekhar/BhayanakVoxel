@@ -38,8 +38,8 @@ use crate::world::World;
 
 /// Planned end of a session, and its hard end, in seconds from its start. Long enough that no
 /// step-1 run is cut when each takes [`RUN_SLACK`] times its guess.
-pub const PLANNED_S: f64 = 360.0 * 60.0;
-pub const HARD_S: f64 = 390.0 * 60.0;
+pub const PLANNED_S: f64 = 510.0 * 60.0;
+pub const HARD_S: f64 = 540.0 * 60.0;
 
 /// The columns of the strip of an old run, of the 2560 that the whole frame has.
 pub const WIDTH: u32 = 960;
@@ -281,6 +281,10 @@ fn step_1_runs() -> Vec<Plan> {
             500.0,
             None,
         ),
+        today("grove-today", "grove", "step1-grove", 700.0, None),
+        far("grove-step1", "grove", "step1-grove", 450.0, None),
+        today("coast-today", "coast", "step1-coast", 900.0, None),
+        far("coast-step1", "coast", "step1-coast", 500.0, None),
         today("high-today", "high", "step1-high", 150.0, None),
         far("high-step1", "high", "step1-high", 100.0, None),
     ]
@@ -874,7 +878,12 @@ impl Session<'_> {
                 let image = self.still(&pose, &pose.camera());
                 write_png(&dir.join(format!("{}-{light}.png", look.name)), &image)?;
             }
-            // The noon still was drawn last: the measures carry on from it.
+            // The noon still was drawn last: how far its pixels are, and the measures, come from
+            // it.
+            write_png(
+                &dir.join("noon-distance.png"),
+                &distance_map(&self.gpu.gbuffer()),
+            )?;
             self.measure(step.setting, look, full, fill_s)?;
         }
         let mut whole = true;
@@ -1003,6 +1012,12 @@ impl Session<'_> {
             self.gpu.draw_upscaled(&between);
             let image = self.gpu.render_upscaled(&path.pose(self.noon, t).camera());
             write_png(&to.join(format!("{n:04}.png")), &image)?;
+            if n % 15 == 0 {
+                let map = dir.join(format!("{name}-distance"));
+                std::fs::create_dir_all(&map)?;
+                let path = map.join(format!("{n:04}.png"));
+                write_png(&path, &distance_map(&self.gpu.gbuffer()))?;
+            }
         }
         eprintln!(
             "{}: clip of {frames} frames in {:.0} s, {not_full} not full",
@@ -1092,6 +1107,29 @@ fn far_mask(gbuffer: &render::GBuffer, width: u32, height: u32) -> Vec<bool> {
             gbuffer.depth[i] > far
         })
         .collect()
+}
+
+/// How far each traced pixel of a frame is, as a grey picture: one step for each 20 m along the
+/// ray, 254 for 5080 m and over, 255 for sky.
+fn distance_map(gbuffer: &render::GBuffer) -> render::Image {
+    let step = (20.0 * VOXELS_PER_METRE) as f32;
+    let rgba = gbuffer
+        .depth
+        .iter()
+        .flat_map(|&d| {
+            let grey = if d < 0.0 {
+                255
+            } else {
+                (d / step).min(254.0) as u8
+            };
+            [grey, grey, grey, 255]
+        })
+        .collect();
+    render::Image {
+        width: gbuffer.width,
+        height: gbuffer.height,
+        rgba,
+    }
 }
 
 /// The mean absolute change of luma (0 to 255) from `a` to `b` over the pixels of `mask`.
@@ -1284,7 +1322,7 @@ mod tests {
     #[test]
     fn each_step_1_view_compares_today_with_step_1_on_the_whole_frame() {
         let runs = step_1_runs();
-        assert_eq!(runs.len(), 6);
+        assert_eq!(runs.len(), 10);
         for pair in runs.chunks(2) {
             let (today, far) = (&pair[0], &pair[1]);
             assert_eq!(

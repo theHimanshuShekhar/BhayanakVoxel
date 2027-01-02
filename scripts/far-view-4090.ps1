@@ -17,11 +17,16 @@
 param(
     [string]$Out = '',
     [string]$AgentDir = (Join-Path $env:USERPROFILE 'bvx-agent'),
-    [double]$SessionMinutes = 360,
-    [double]$HardMinutes = 390,
+    [double]$SessionMinutes = 510,
+    [double]$HardMinutes = 540,
     [string[]]$Runs = @(),
     [string[]]$Settings = @(),
     [int]$Width = 0,
+    # Who holds bvx-agent\TIMING, and for how long (minutes, a guess).
+    [string]$Name = 'far-view-790',
+    [int]$Minutes = 30,
+    [switch]$Quick,
+    [switch]$NoClips,
     [switch]$BuildOnly,
     [switch]$SkipBuild,
     [switch]$DryRun
@@ -99,7 +104,7 @@ if (Test-Path $timing) { throw 'bvx-agent\TIMING exists: another measurement is 
 $busy = Get-Busy -Gpu
 if ($busy) { throw "$busy. Nothing started." }
 
-$mine = "far-view-785 pid $PID $(Get-Date -Format o)"
+$mine = "$Name, expected $Minutes min, pid $PID, from $(Get-Date -Format o)"
 # No -Force: this fails if another session made the file since the check above.
 New-Item -ItemType File -Path $timing -Value $mine | Out-Null
 $process = $null
@@ -107,7 +112,7 @@ try {
     if (-not $SkipBuild) {
         # Cargo writes progress to standard error: judge it by its exit code only.
         $ErrorActionPreference = 'Continue'
-        cargo build --release -p client -j 8
+        cargo build --release -p client -j 6
         $code = $LASTEXITCODE
         $ErrorActionPreference = 'Stop'
         if ($code -ne 0) { throw "the build failed with exit code $code" }
@@ -145,12 +150,15 @@ try {
         $log = Join-Path $dir "log-$stamp.txt"
 
         $arguments = @(
+            '--gpu-regions', 'off',
             'far-view', 'run', '--run', $run.Id,
             '--shots', "`"$(Join-Path $root 'far-view')`"", '--out', "`"$Out`"",
             '--soft-end', "$softEnd", '--hard-end', "$hardEnd"
         )
         if ($Width -gt 0) { $arguments += '--width', "$Width" }
         if ($Settings) { $arguments += '--settings', ($Settings -join ',') }
+        if ($Quick) { $arguments += '--quick' }
+        if ($NoClips) { $arguments += '--no-clips' }
 
         Write-Host "== $($run.Id) at $([int](([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $startS) / 60)) min (log: $log)"
         $process = Start-Process -FilePath $client -ArgumentList $arguments -WorkingDirectory $root `
