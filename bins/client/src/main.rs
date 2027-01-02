@@ -4,6 +4,7 @@ mod clock;
 mod day;
 mod dig;
 mod editor;
+mod flow;
 mod fly;
 mod ghost;
 pub(crate) mod gi_reach;
@@ -33,7 +34,7 @@ static HEAP: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use std::error::Error;
 use std::process::ExitCode;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -42,6 +43,7 @@ use brick_store::{BrickStore, Budget, VOXELS_PER_METRE};
 use day::DayClock;
 use dig::Dig;
 use editor::{Editor, Grab, Input};
+use flow::{Loads, Menus, Screen, Stop, Unsaved, Which};
 use fly::Fly;
 use growth::GrowthWatch;
 use loader::{GUARD_FIRST, Loader};
@@ -1294,6 +1296,7 @@ fn publish_progress(progress: Option<&ProgressHandle>, label: &str, fraction: f6
 struct SaveLaunch {
     data_root: Option<std::path::PathBuf>,
     settings: String,
+    which: Which,
 }
 
 /// The Save a launch opens: the game gets one in its data folder; a flythrough never touches a
@@ -1309,12 +1312,21 @@ fn save_launch_for(
     data_root.map(|root| SaveLaunch {
         data_root: Some(root),
         settings: settings.to_string(),
+        which: Which::Planet,
     })
 }
 
 #[cfg(test)]
 fn load_planet() -> Loaded {
-    load_planet_for(None, PlanetConfig::pinned(), None, None, false).expect("the Planet loads")
+    load_planet_for(
+        None,
+        PlanetConfig::pinned(),
+        None,
+        None,
+        false,
+        &Stop::default(),
+    )
+    .expect("the Planet loads")
 }
 
 /// Generates the Planet and packs it for the GPU. The world map takes about 25 seconds on eight
@@ -1322,13 +1334,15 @@ fn load_planet() -> Loaded {
 /// the window is already up. For `planet`, with a flythrough script's places to find on it
 /// (#364), an optional progress handle for the loading screen (#417), and the Save a game launch
 /// opens or creates (none for tools, tests and flythroughs, so they never touch a player's Save).
-/// `gpu` says that the GPU makes ground (`loader::gpu_maker::decision`).
+/// `gpu` says that the GPU makes ground (`loader::gpu_maker::decision`). `stop` is asked between
+/// the stages: a loading that is given up ends at the next one, without a Save (#832).
 fn load_planet_for(
     script: Option<std::path::PathBuf>,
     planet: PlanetConfig,
     progress: Option<ProgressHandle>,
     save_launch: Option<SaveLaunch>,
     gpu: bool,
+    stop: &Stop,
 ) -> Result<Loaded, String> {
     eprintln!(
         "planet: seed {:#x}, radius {} km",
@@ -1349,6 +1363,7 @@ fn load_planet_for(
             None
         };
     let (map, _) = world_map_for_reported(planet.seed, planet.radius, reported);
+    stop.check()?;
     publish_progress(
         progress.as_ref(),
         "Packing the Planet's ring of bricks",
@@ -1360,12 +1375,19 @@ fn load_planet_for(
     // must never touch a player's Save).
     let (save, restored, saved) = match save_launch {
         Some(launch) => {
+            // The game does not end in the middle of this.
+            let _gate = stop
+                .gate
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            stop.check()?;
             let (save, loaded) = open_save_launch(&launch, planet, map.size())?;
             let restored = loaded.as_ref().map(save::LoadedSave::restored);
             (Some(save), restored, loaded)
         }
         None => (None, None, None),
     };
+    stop.check()?;
     let mut loaded = load_with_save(
         map,
         SPAWN_REACH,
@@ -1378,6 +1400,7 @@ fn load_planet_for(
     .expect("the ground around the spawn fits the rings' buffers");
     loaded.save = save;
     loaded.restored = restored;
+    stop.check()?;
     // The flight's places are found here, on the loading thread, once the map is made: the tour's
     // searches take a few seconds and the window is not waiting on them.
     publish_progress(progress.as_ref(), "Finding the flight's places", 0.96);
@@ -1404,15 +1427,30 @@ fn open_save_launch(
         radius: planet.radius,
         map_size,
     }];
-    let opened = save::find_or_create(
-        data_root,
-        planet.seed,
-        planet.radius,
-        |id| save::Meta::new(id, "Home", planet.seed, launch.settings.clone()),
-        &bodies,
-    )
-    .map_err(|error| format!("cannot open Save: {error}"))?;
-    Ok((opened.save, opened.loaded))
+    let meta =
+        |id: &str, name: &str| save::Meta::new(id, name, planet.seed, launch.settings.clone());
+    let cannot = |error: save::SaveError| format!("cannot open Save: {error}");
+    match &launch.which {
+        Which::Planet => {
+            let opened = save::find_or_create(
+                data_root,
+                planet.seed,
+                planet.radius,
+                |id| meta(id, "Home"),
+                &bodies,
+            )
+            .map_err(cannot)?;
+            Ok((opened.save, opened.loaded))
+        }
+        Which::World(dir) => {
+            let opened = save::open(dir).map_err(cannot)?;
+            Ok((opened.save, Some(opened.loaded)))
+        }
+        Which::New(name) => {
+            let save = save::create_new(data_root, |id| meta(id, name), &bodies).map_err(cannot)?;
+            Ok((save, None))
+        }
+    }
 }
 
 /// The full-size world map of `seed` and `radius` (Voxels): read from the cache folder if it was
@@ -1614,6 +1652,10 @@ struct App {
     loading: Option<Receiver<Result<Loaded, String>>>,
     /// What the loading thread is doing, for the progress screen (#417).
     loading_progress: ProgressHandle,
+    /// The loading threads, which follow one another (#832).
+    loads: Loads,
+    /// Home, the panel in a World and what moves between them (#832).
+    menus: Menus,
     /// The Planet and the link to the server, once loaded.
     world: Option<World>,
     /// The in-process server, which runs the same simulation as the dedicated one.
@@ -1803,6 +1845,7 @@ impl App {
         flight_run: Option<showcase::WindowRun>,
         planet: PlanetConfig,
         menu_test: Option<menu::MenuTest>,
+        screen: Screen,
     ) -> Self {
         let settings_path = settings::path();
         let settings = settings_path
@@ -1818,35 +1861,8 @@ impl App {
         if let Some(warning) = warning {
             eprintln!("warning: {warning}; the default bindings are used");
         }
-        let (sender, receiver) = mpsc::channel();
-        let script = flight_run.as_ref().map(|run| run.script.clone());
-        eprintln!(
-            "planet: seed {:#x}, radius {} km (repeat with --seed {:#x} --radius-km {})",
-            planet.seed,
-            planet.radius_km(),
-            planet.seed,
-            planet.radius_km()
-        );
-        // Neither a flythrough nor the menus' test page touches a player's Save.
-        let save_launch = save_launch_for(
-            flight_run.is_some() || menu_test.is_some(),
-            save::data_dir(),
-            &settings.to_text(),
-        );
-        let loading_progress: ProgressHandle = Arc::new(Mutex::new(LoadProgress::new()));
-        let progress = loading_progress.clone();
         let ground = loader::gpu_maker::decision(settings.ground.choice());
-        std::thread::spawn(move || {
-            // The window may be gone before the Planet is ready; that is fine.
-            let _ = sender.send(load_planet_for(
-                script,
-                planet,
-                Some(progress),
-                save_launch,
-                ground.gpu,
-            ));
-        });
-        Self {
+        let mut app = Self {
             window: None,
             renderer: None,
             settings,
@@ -1857,8 +1873,10 @@ impl App {
             gui: None,
             planet,
             planet_panel: PlanetPanel::of(planet),
-            loading: Some(receiver),
-            loading_progress,
+            loading: None,
+            loading_progress: Arc::new(Mutex::new(LoadProgress::new())),
+            loads: Loads::default(),
+            menus: Menus::new(screen, save::data_dir()),
             world: None,
             server: None,
             save: None,
@@ -1890,17 +1908,7 @@ impl App {
             dig_seconds: 0.0,
             bindings,
             modifiers: Mods::default(),
-            // A new Planet's clock: day 3 after the Spawn hemisphere's spring equinox (late
-            // spring), at the morning's golden hour of the Spawn (the evening's, where hero light B
-            // is, would be a minute from sunset at the default pace). The fit moves to the Spawn's
-            // own latitude when the Planet arrives ([`App::poll_loading`]).
-            day: {
-                let fit = sky_fit(None);
-                DayClock::new(
-                    WorldClock::new(fit.start_time(), DEFAULT_DAY_LENGTH_SECONDS),
-                    fit,
-                )
-            },
+            day: Self::new_day_clock(),
             bias: default_bias(),
             still: Stillness::default(),
             title: String::new(),
@@ -1908,12 +1916,22 @@ impl App {
             last_frame: Instant::now(),
             cloud_rung: None,
             error: None,
+        };
+        if screen == Screen::World {
+            eprintln!(
+                "planet: seed {:#x}, radius {} km (repeat with --seed {:#x} --radius-km {})",
+                planet.seed,
+                planet.radius_km(),
+                planet.seed,
+                planet.radius_km()
+            );
+            app.begin_loading(planet, Which::Planet);
         }
+        app
     }
 
     fn init(&mut self, event_loop: &ActiveEventLoop) -> Result<(), Box<dyn Error>> {
-        let mut attributes =
-            Window::default_attributes().with_title(format!("{TITLE} (generating the Planet...)"));
+        let mut attributes = Window::default_attributes().with_title(TITLE);
         if self.menu_test.is_some() {
             // The size the menus are drawn for.
             attributes = attributes.with_inner_size(winit::dpi::PhysicalSize::new(1280, 720));
@@ -2093,17 +2111,21 @@ impl App {
                     self.gpu_maker = Some(maker);
                 }
                 self.save = loaded.save.take();
+                self.menus.world_dir = self
+                    .save
+                    .as_ref()
+                    .and_then(|save| save.database().parent())
+                    .map(std::path::Path::to_path_buf);
                 self.last_save_sync = Instant::now();
                 self.filling_since = Some(Instant::now());
                 self.clock =
                     FixedTimestep::new(Duration::from_secs(1) / TICK_RATE_HZ, MAX_TICKS_PER_FRAME);
             }
-            Ok(Err(message)) => {
-                self.loading = None;
-                return Err(message.into());
-            }
+            Ok(Err(message)) => return self.loading_failed(message),
             Err(TryRecvError::Empty) => {}
-            Err(TryRecvError::Disconnected) => return Err("the Planet failed to generate".into()),
+            Err(TryRecvError::Disconnected) => {
+                return self.loading_failed("the Planet failed to generate".into());
+            }
         }
         Ok(())
     }
@@ -2169,6 +2191,7 @@ impl App {
         self.save_costs.sync_max_nanos = self.save_costs.sync_max_nanos.max(nanos);
         if let Some(error) = error {
             eprintln!("Save: {error}");
+            self.menus.warning = Some((error, Instant::now()));
         }
     }
 
@@ -2195,8 +2218,8 @@ impl App {
     }
 
     /// **The one way out of a Save** (#831): keeps the view as its newest saved picture and
-    /// closes it ([`pictures::leave`]). Closing the window and a change of Planet take it, and
-    /// "Save and quit" (#832) is to. A run without a Save (a flythrough) keeps no picture, and
+    /// closes it ([`pictures::leave`]). Closing the window, a change of Planet and "Save and quit"
+    /// take it. A run without a Save (a flythrough) keeps no picture, and
     /// neither does one that ends in an error: the older picture stays, as after a crash.
     fn leave_save(&mut self) {
         let began = Instant::now();
@@ -2216,7 +2239,7 @@ impl App {
     }
 
     /// Stops the server, checkpoints the Save and closes its writer, reporting the measured costs
-    /// (#62).
+    /// (#62). A Save that cannot be written is kept in [`Menus::unsaved`] (#832).
     fn close_save(&mut self) {
         self.sync_save(true);
         if let Some(handle) = self.server.take() {
@@ -2243,11 +2266,16 @@ impl App {
             );
         }
         if let Some(mut save) = self.save.take() {
-            if let Err(error) = save.finish() {
-                eprintln!("Save: {error}");
-            }
+            let closed = save.finish();
             if let Some(error) = save.take_error() {
                 eprintln!("Save: {error}");
+            }
+            if let Err(error) = closed {
+                eprintln!("Save: {error}");
+                self.menus.unsaved = Some(Unsaved {
+                    why: error.to_string(),
+                    save,
+                });
             }
         }
         let costs = &self.save_costs;
@@ -2284,41 +2312,22 @@ impl App {
         );
         // The same Planet is loaded again from its Save (a change of what makes the ground):
         // the player has not left it.
+        let which = match (planet == self.planet, self.menus.world_dir.clone()) {
+            (true, Some(dir)) => Which::World(dir),
+            _ => Which::Planet,
+        };
         if planet == self.planet {
             self.close_save();
         } else {
             self.leave_save();
         }
-        self.planet = planet;
-        self.planet_panel = PlanetPanel::of(planet);
-        // The loader goes with the World, and the GPU maker after it: the new Planet's ground is
-        // all of one making.
-        self.world = None;
-        self.stop_gpu_maker();
-        self.gpu_device = None;
-        self.ground = loader::gpu_maker::decision(self.settings.ground.choice());
-        let gpu = self.ground.gpu;
-        self.flying = None;
-        self.flight_run = None;
-        self.finished = false;
-        self.spawn = None;
-        self.eyes = None;
-        self.filling_since = None;
-        let save_launch = save_launch_for(false, save::data_dir(), &self.settings.to_text());
-        let (sender, receiver) = mpsc::channel();
-        let loading_progress: ProgressHandle = Arc::new(Mutex::new(LoadProgress::new()));
-        let progress = loading_progress.clone();
-        std::thread::spawn(move || {
-            let _ = sender.send(load_planet_for(
-                None,
-                planet,
-                Some(progress),
-                save_launch,
-                gpu,
-            ));
-        });
-        self.loading_progress = loading_progress;
-        self.loading = Some(receiver);
+        // Nothing else is opened while a World waits to be written.
+        if self.menus.unsaved.is_some() {
+            self.go_home();
+            return;
+        }
+        self.drop_world();
+        self.begin_loading(planet, which);
     }
 
     /// Ends the GPU maker, once the World whose loader held it is gone.
@@ -2715,7 +2724,9 @@ impl App {
             self.planet.seed,
             self.planet.radius_km()
         );
-        let title = if self.loading.is_some() {
+        let title = if self.menus.screen == Screen::Home {
+            TITLE.to_string()
+        } else if self.loading.is_some() {
             format!("{TITLE} (generating {planet}...)")
         } else if !self.walking {
             format!("{TITLE} (noclip, {planet})")
@@ -2881,6 +2892,10 @@ impl App {
         let mut events = Vec::new();
         let mut panel = self.planet_panel.clone();
         let current_planet = self.planet;
+        let screen = self.menus.screen;
+        let can_leave = self.flight_run.is_none() && self.menu_test.is_none();
+        let menus = &mut self.menus;
+        let mut choice = None;
         let loading = loading_screen_up(&self.loading);
         let progress = loading.then(|| {
             self.loading_progress
@@ -2898,8 +2913,11 @@ impl App {
                     overlay::show(ctx, &info, &mut controls);
                 }
                 menu_test.show(ctx);
+            } else if screen == Screen::Home {
+                choice = Self::draw_menus(menus, ctx, false);
             } else if let Some(progress) = &progress {
                 loading_screen(ctx, progress, current_planet);
+                choice = Self::draw_menus(menus, ctx, can_leave);
             } else {
                 if gui.visible {
                     overlay::show(ctx, &info, &mut controls);
@@ -2954,6 +2972,7 @@ impl App {
                         palette: palette.as_deref_mut(),
                     },
                 );
+                choice = Self::draw_menus(menus, ctx, false);
             }
         });
         let laid_out = laying_out.elapsed();
@@ -3051,6 +3070,11 @@ impl App {
             }
         }
         self.planet_panel = panel;
+        if let Some(choice) = choice
+            && self.choose(choice, self.settings.reduce_motion)
+        {
+            self.finished = true;
+        }
         Some(output)
     }
 
@@ -3137,6 +3161,11 @@ impl App {
             }
         } else if self.menu_test.is_some() {
             // The keys are the test page's.
+        } else if self.menus.have_input() {
+            // The keys are the menus'. A release still counts, or the camera would keep going.
+            if !pressed && action.is_held() {
+                self.fly.set(action, false);
+            }
         } else if pressed
             && !repeat
             && (action == Action::Palette
@@ -3154,9 +3183,13 @@ impl App {
         } else if pressed && !used_by_overlay && !self.editor.palette_open {
             match action {
                 Action::FreeMouse if !repeat => {
-                    self.grab(false);
-                    // Playing alone, Esc checkpoints the Save (#62).
-                    self.request_save_checkpoint();
+                    if self.world.is_some() && self.flight_run.is_none() {
+                        // Opens the panel, and checkpoints the Save (#62).
+                        self.open_panel();
+                    } else {
+                        self.grab(false);
+                        self.request_save_checkpoint();
+                    }
                 }
                 // Switches between walking and the debug noclip camera.
                 Action::ToggleNoclip if !repeat => {
@@ -3257,7 +3290,11 @@ impl ApplicationHandler for App {
         // Whether the overlay took this event (a click on it, typing into a field of it).
         let used_by_overlay = self.overlay_event(&event);
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                if self.close_requested() {
+                    event_loop.exit();
+                }
+            }
             WindowEvent::Resized(size) => {
                 // The menus' pictures are drawn at sizes of their own.
                 let taking = self.menu_test.as_ref().is_some_and(|m| m.shots.is_some());
@@ -3284,7 +3321,10 @@ impl ApplicationHandler for App {
             WindowEvent::MouseInput { state, button, .. } => {
                 let action = bindings::Input::button(button)
                     .and_then(|input| self.bindings.action_for(input));
-                if action == Some(Action::UseTool) && self.menu_test.is_none() {
+                if action == Some(Action::UseTool)
+                    && self.menu_test.is_none()
+                    && !self.menus.have_input()
+                {
                     if state == ElementState::Pressed {
                         // A click on the overlay is not for the camera. The click that captures
                         // the mouse does not dig, and with the palette open there is nothing to
@@ -3312,7 +3352,7 @@ impl ApplicationHandler for App {
                 self.modifiers = Mods::from(modifiers.state());
             }
             WindowEvent::MouseWheel { delta, .. }
-                if !used_by_overlay && self.menu_test.is_none() =>
+                if !used_by_overlay && self.menu_test.is_none() && !self.menus.have_input() =>
             {
                 let lines = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,
@@ -3335,6 +3375,7 @@ impl ApplicationHandler for App {
                     .as_secs_f64()
                     .min(MAX_FRAME_TIME);
                 self.last_frame = now;
+                self.step_menus(dt as f32);
                 if self.flying.is_some() {
                     self.fly_the_script(dt);
                 } else if self.walking {
@@ -3380,7 +3421,10 @@ impl ApplicationHandler for App {
                 self.cpu.finish(Row::Egui, span, 0.0);
                 let scene_started = Instant::now();
                 if self.flying.is_none() {
-                    self.step_day(dt);
+                    // No World's clock runs on Home.
+                    if self.menus.screen == Screen::World {
+                        self.step_day(dt);
+                    }
                     self.weather.step(dt);
                 }
                 if let Some(renderer) = &mut self.renderer {
@@ -3477,7 +3521,10 @@ impl ApplicationHandler for App {
         // (#62). The World is still here so the walking player's feet are what is saved. The
         // renderer is still here for the saved picture (#831), which is on disk before the
         // process ends.
+        self.loads.end();
         self.leave_save();
+        // One more try for a Save that could not be written, if the game ends on an error.
+        self.retry_unsaved();
         if let Some(picture) = self.writing_picture.take() {
             picture.finish();
         }
@@ -3578,10 +3625,19 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         },
         _ => {}
     }
-    let planet = flying_planet.unwrap_or_else(|| planet_flags.resolve_launch());
+    let screen = flow::start_screen(
+        flight_run.is_some(),
+        menu_test.is_some(),
+        planet_flags != PlanetFlags::default(),
+    );
+    // Home loads nothing: its Planet stands for none until a World is opened.
+    let planet = flying_planet.unwrap_or_else(|| match screen {
+        Screen::Home => PlanetConfig::pinned(),
+        Screen::World => planet_flags.resolve_launch(),
+    });
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App::new(flight_run, planet, menu_test);
+    let mut app = App::new(flight_run, planet, menu_test, screen);
     say_machine();
     event_loop.run_app(&mut app)?;
     app.error.map_or(Ok(ExitCode::SUCCESS), Err)
@@ -3589,6 +3645,8 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+
     use brick_store::VoxelCoord;
 
     use super::*;
@@ -4349,6 +4407,7 @@ mod tests {
     fn the_game_opens_the_same_save_and_restores_the_place_clock_and_tool() {
         let root = save_test_dir("launch");
         let launch = SaveLaunch {
+            which: Which::Planet,
             data_root: Some(root.clone()),
             settings: "settings".to_string(),
         };

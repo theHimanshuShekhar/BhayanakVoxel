@@ -1,0 +1,357 @@
+//! Moving between Home and a World, with a real Planet, server and Save, and no window: nothing
+//! here can lose a player's World, which is why the tests are this long (#832).
+
+use std::path::{Path, PathBuf};
+
+use rusqlite::Connection;
+
+use super::*;
+use crate::settings::GroundSetting;
+
+/// A data folder of the test's own: a test never touches a player's Saves.
+fn data_root(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "bhayanak-client-flow-{}-{name}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The game at Home, with no window and no GPU.
+fn at_home(root: &Path) -> App {
+    let mut app = App::new(None, PlanetConfig::pinned(), None, Screen::Home);
+    app.settings = Settings::default();
+    app.settings.ground = GroundSetting::of(GroundChoice::Processor);
+    app.settings_path = None;
+    app.menus.data_root = Some(root.to_path_buf());
+    app
+}
+
+fn new_world(name: &str) -> Which {
+    Which::New(name.into())
+}
+
+/// Polls, as the frames of the loading screen do, until the World is there.
+fn wait_for_the_world(app: &mut App) {
+    let began = Instant::now();
+    while app.loading.is_some() {
+        app.poll_loading().expect("loading");
+        assert!(
+            began.elapsed() < Duration::from_secs(600),
+            "the World never loaded"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(app.world.is_some(), "{:?}", app.menus.home.message);
+}
+
+/// One frame of play.
+fn frame(app: &mut App) {
+    std::thread::sleep(Duration::from_millis(16));
+    app.walk(1.0 / 60.0).expect("walk");
+    app.poll_server().expect("the server");
+}
+
+/// Plays until the character has landed and stands still.
+fn stand(app: &mut App) {
+    let mut before = [f64::NAN; 3];
+    let mut still = 0;
+    for _ in 0..900 {
+        frame(app);
+        let feet = app
+            .world
+            .as_ref()
+            .and_then(World::feet)
+            .expect("a character");
+        still = if (0..3).all(|a| (feet[a] - before[a]).abs() < 0.01) {
+            still + 1
+        } else {
+            0
+        };
+        before = feet;
+        if still == 30 {
+            return;
+        }
+    }
+    panic!("the character never stood still");
+}
+
+/// Digs the ground under the character.
+fn dig(app: &mut App) {
+    app.camera.turn(0.0, -std::f64::consts::PI);
+    let made = |app: &App| app.world.as_ref().map(World::edits_made);
+    let before = made(app);
+    app.edit().expect("the Edit");
+    assert_eq!(made(app), before.map(|n| n + 1), "nothing to dig at");
+}
+
+/// What is on disk in the Save at `dir`.
+fn on_disk(dir: &Path) -> save::LoadedSave {
+    let mut opened = save::open(dir).expect("the Save opens");
+    opened.save.finish().expect("the Save closes");
+    opened.loaded
+}
+
+fn the_world_dir(app: &App) -> PathBuf {
+    app.menus.world_dir.clone().expect("the World has a Save")
+}
+
+#[test]
+fn the_game_starts_at_home_unless_it_is_told_which_planet() {
+    assert_eq!(start_screen(false, false, false), Screen::Home);
+    for (flight, menu_test, named) in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
+        assert_eq!(start_screen(flight, menu_test, named), Screen::World);
+    }
+}
+
+#[test]
+fn a_game_at_home_loads_no_planet_and_opens_no_save() {
+    let root = data_root("home");
+    let mut app = at_home(&root);
+    app.step_menus(0.016);
+    assert!(app.loading.is_none() && app.world.is_none() && app.save.is_none());
+    assert!(save::list(&root).unwrap().is_empty());
+    // And it closes at once.
+    assert!(app.close_requested());
+}
+
+#[test]
+fn closing_the_window_right_after_an_edit_keeps_the_edit() {
+    let root = data_root("close");
+    let mut app = at_home(&root);
+    app.enter(PlanetConfig::pinned(), new_world("Close"));
+    wait_for_the_world(&mut app);
+    let dir = the_world_dir(&app);
+    stand(&mut app);
+    // No frame between the Edit and the close: the server has not had a tick to take it in.
+    dig(&mut app);
+    assert!(app.close_requested());
+    let saved = on_disk(&dir);
+    assert_eq!(saved.last_seq, 1);
+    assert!(!saved.bricks.is_empty() || !saved.journal.is_empty());
+}
+
+#[test]
+fn a_world_left_and_opened_again_at_once_has_its_edits_and_goes_on_from_them() {
+    let root = data_root("again");
+    let mut app = at_home(&root);
+    let planet = PlanetConfig::pinned();
+    app.enter(planet, new_world("Again"));
+    wait_for_the_world(&mut app);
+    let dir = the_world_dir(&app);
+    stand(&mut app);
+    dig(&mut app);
+    app.go_home();
+    assert_eq!(app.menus.screen, Screen::Home);
+    assert!(app.world.is_none() && app.server.is_none() && app.save.is_none());
+    assert!(app.menus.unsaved.is_none());
+
+    // Opened, left in the middle of loading, and opened again, without a pause.
+    app.enter(planet, Which::World(dir.clone()));
+    app.go_home();
+    assert!(app.loading.is_none() && app.save.is_none());
+    app.enter(planet, Which::World(dir.clone()));
+    wait_for_the_world(&mut app);
+    assert_eq!(the_world_dir(&app), dir);
+    assert_eq!(save::list(&root).unwrap().len(), 1);
+    stand(&mut app);
+    dig(&mut app);
+    app.go_home();
+    // The second Edit is numbered after the first: the server started from what the first left.
+    assert_eq!(on_disk(&dir).last_seq, 2);
+}
+
+#[test]
+fn quitting_while_a_new_world_loads_leaves_no_save_behind() {
+    let root = data_root("mid-load");
+    let mut app = at_home(&root);
+    app.enter(PlanetConfig::pinned(), new_world("Never"));
+    app.go_home();
+    assert_eq!(app.menus.screen, Screen::Home);
+    app.loads.join();
+    app.poll_loading().unwrap();
+    assert!(app.world.is_none() && app.save.is_none());
+    assert!(save::list(&root).unwrap().is_empty());
+}
+
+#[test]
+fn a_loading_that_was_given_up_makes_no_save() {
+    let root = data_root("given-up");
+    let stop = Stop::default();
+    stop.cancel.store(true, Ordering::SeqCst);
+    let launch = SaveLaunch {
+        data_root: Some(root.clone()),
+        settings: String::new(),
+        which: new_world("Never"),
+    };
+    let loaded = load_planet_for(
+        None,
+        PlanetConfig::pinned(),
+        None,
+        Some(launch),
+        false,
+        &stop,
+    );
+    assert!(loaded.is_err());
+    assert!(save::list(&root).unwrap().is_empty());
+}
+
+#[test]
+fn a_loading_waits_for_the_one_before_it() {
+    let mut loads = Loads::default();
+    let (started, has_started) = mpsc::channel();
+    let (go_on, may_go_on) = mpsc::channel::<()>();
+    let first = loads.start(move |stop| {
+        started.send(()).unwrap();
+        may_go_on.recv().unwrap();
+        stop.check()
+    });
+    has_started.recv().unwrap();
+    let second = loads.start(|_| Ok("second"));
+    let third = loads.start(|_| Ok("third"));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(third.try_recv().is_err(), "it did not wait for the first");
+    go_on.send(()).unwrap();
+    assert_eq!(third.recv(), Ok(Ok("third")));
+    // The first was told to stop, and the second never ran.
+    assert!(first.recv().unwrap().is_err());
+    assert!(second.recv().is_err());
+    loads.end();
+}
+
+/// Makes every write of the Journal and of the clock fail, as a full disk would.
+fn break_writes(database: &Path) {
+    Connection::open(database)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER broken_journal BEFORE INSERT ON journal \
+             BEGIN SELECT RAISE(ABORT, 'no space left'); END; \
+             CREATE TRIGGER broken_clock BEFORE INSERT ON clock \
+             BEGIN SELECT RAISE(ABORT, 'no space left'); END;",
+        )
+        .unwrap();
+}
+
+fn mend_writes(database: &Path) {
+    Connection::open(database)
+        .unwrap()
+        .execute_batch("DROP TRIGGER broken_journal; DROP TRIGGER broken_clock;")
+        .unwrap();
+}
+
+/// One frame of the menus with `events`, and what was chosen.
+fn menu_frame(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) -> Option<Choice> {
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1280.0, 720.0),
+        )),
+        focused: true,
+        events,
+        ..Default::default()
+    };
+    let mut choice = None;
+    let mut output = ctx.run_pass(input, |ctx| {
+        choice = App::draw_menus(&mut app.menus, ctx, false).or(choice.take());
+    });
+    output.textures_delta.clear();
+    choice
+}
+
+#[test]
+fn a_world_that_cannot_be_saved_is_kept_and_the_screen_says_so() {
+    let root = data_root("full-disk");
+    let mut app = at_home(&root);
+    let planet = PlanetConfig::pinned();
+    app.enter(planet, new_world("Full"));
+    wait_for_the_world(&mut app);
+    let dir = the_world_dir(&app);
+    stand(&mut app);
+    let database = app.save.as_ref().unwrap().database().to_path_buf();
+    break_writes(&database);
+    dig(&mut app);
+    app.go_home();
+    assert!(app.menus.unsaved.is_some(), "the Save that failed is kept");
+
+    // Home says so, and its first choice is to try again.
+    let ctx = egui::Context::default();
+    menu::theme::install_fonts(&ctx);
+    for _ in 0..3 {
+        menu_frame(&mut app, &ctx, vec![]);
+    }
+    let enter = egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    assert_eq!(menu_frame(&mut app, &ctx, vec![enter]), Some(Choice::Retry));
+
+    // No other World is opened, and the window does not close.
+    app.enter(planet, new_world("Other"));
+    assert!(app.loading.is_none());
+    assert_eq!(app.menus.screen, Screen::Home);
+    assert!(!app.close_requested());
+    assert!(!app.retry_unsaved());
+    assert_eq!(save::list(&root).unwrap().len(), 1);
+
+    mend_writes(&database);
+    assert!(app.close_requested(), "written now, so the game may end");
+    assert!(app.menus.unsaved.is_none());
+    let saved = on_disk(&dir);
+    assert_eq!(saved.last_seq, 1);
+    assert_eq!(saved.journal.len(), 1);
+}
+
+/// A figure of this process from `/proc`, such as `VmRSS:` (KiB) or `Threads:`.
+#[cfg(target_os = "linux")]
+fn of_this_process(name: &str) -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let line = status.lines().find_map(|line| line.strip_prefix(name));
+    let number = line.and_then(|rest| rest.split_whitespace().next());
+    number.and_then(|n| n.parse().ok()).expect("a figure")
+}
+
+/// Memory and threads after each of many Worlds opened and left. Without a GPU, so the buffers on
+/// it are not measured. Run it on its own:
+/// `cargo nextest run -p client --run-ignored only many_worlds --no-capture`
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "a measurement: loads the Planet many times"]
+fn many_worlds_opened_and_left_come_back_to_the_same_memory() {
+    const CYCLES: usize = 12;
+    let root = data_root("cycles");
+    let mut app = at_home(&root);
+    let planet = PlanetConfig::pinned();
+    let mut which = new_world("Cycles");
+    let mut after = Vec::new();
+    for cycle in 0..CYCLES {
+        app.enter(planet, which);
+        wait_for_the_world(&mut app);
+        which = Which::World(the_world_dir(&app));
+        for _ in 0..60 {
+            frame(&mut app);
+        }
+        app.go_home();
+        app.loads.join();
+        // The threads that were told to end, end.
+        std::thread::sleep(Duration::from_millis(500));
+        let now = (of_this_process("VmRSS:"), of_this_process("Threads:"));
+        eprintln!("cycle {cycle}: {} MiB, {} threads", now.0 / 1024, now.1);
+        after.push(now);
+    }
+    // The first cycle makes the pools and the allocator's arenas.
+    let (early, last) = (after[1], after[CYCLES - 1]);
+    assert!(last.1 <= early.1, "threads are left behind: {after:?}");
+    assert!(
+        last.0 <= early.0 + early.0 / 5,
+        "memory grows with each World: {after:?}"
+    );
+}

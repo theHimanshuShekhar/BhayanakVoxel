@@ -302,6 +302,7 @@ dependencies = [
  "planet-gen",
  "png",
  "render",
+ "rusqlite",
  "save",
  "serde",
  "serde_json",
