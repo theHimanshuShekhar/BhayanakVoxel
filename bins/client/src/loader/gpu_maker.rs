@@ -78,17 +78,19 @@ pub fn take_flags(args: &mut Vec<String>) {
 }
 
 /// Whether the GPU makes the ground on this machine when neither the command line nor the player
-/// says (#562): **the one place of the default**. It is off on every PC until the last of the three
-/// merges of the GPU ground (the parts, then the fill with the game window, then the default on).
-/// That one turns it on for suitable PCs; the choice for a low-end PC is still open.
+/// says (#562): **the one place of the default**. Off everywhere for now (2027-01-02): the GPU
+/// answers 150 to 500 ms after it is asked, so a fast low flight had coarse ground under the
+/// camera in two frames of three on the 4090, against one in a hundred on the processor. It is to
+/// be on again for every PC but a low-end one ([`machine::Profile::is_low_end`]) when that flight
+/// is as sharp as on the processor.
 pub fn default_for(_profile: &machine::Profile) -> bool {
     false
 }
 
 /// Whether the player may choose the GPU. **On** since ground made from tiles (#777) is in: before
 /// it, the GPU's ground and the processor's differed by a few Voxels where they met, which left
-/// thin gaps. `Automatic` still means the processor ([`default_for`]). Off would grey out the
-/// setting's "GPU", with [`GPU_NOT_READY`] under it.
+/// thin gaps. Off would grey out the setting's "GPU", with [`GPU_NOT_READY`] under it, and leave
+/// `Automatic` on the processor.
 pub const GPU_CHOICE_READY: bool = true;
 
 /// What the panel says while [`GPU_CHOICE_READY`] is off.

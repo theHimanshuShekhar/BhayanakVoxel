@@ -336,13 +336,7 @@ impl Renderer {
     pub fn side_device_maker(
         &self,
     ) -> impl FnOnce() -> std::result::Result<crate::SideDevice, String> + Send + 'static {
-        let adapter = self.adapter.clone();
-        move || {
-            if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
-                return Err("there is no GPU, only a software one".to_string());
-            }
-            crate::side_device(&adapter).map_err(|e| e.to_string())
-        }
+        crate::side_device_maker(self.adapter.clone())
     }
 
     /// Why the device was lost, if it was: the frame loop asks every frame (one atomic load until

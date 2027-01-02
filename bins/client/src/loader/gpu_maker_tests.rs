@@ -711,20 +711,36 @@ fn a_stop_makes_at_most_the_family_in_hand_and_gives_every_region_back() {
     assert!(answered.values().any(Option::is_none), "the stop came late");
 }
 
+/// Until a fast low flight is as sharp with it as without it (see [`default_for`]).
 #[test]
-fn the_gpu_is_off_by_default_on_every_machine_until_the_third_merge() {
-    let big = machine::Profile {
-        threads: 64,
-        memory: 128 * machine::GIB,
-        video_memory: Some(24 * machine::GIB),
+fn the_processor_makes_the_ground_by_default_and_the_gpu_is_the_players_to_choose() {
+    use GroundChoice::{Automatic, Gpu, Processor};
+    let machine = |threads, gib, video_gib: Option<u64>| machine::Profile {
+        threads,
+        memory: gib * machine::GIB,
+        video_memory: video_gib.map(|gib| gib * machine::GIB),
         ray_queries: true,
     };
-    for profile in [machine::Profile::LOW_END, big, machine::profile()] {
-        assert!(!default_for(&profile), "{profile:?}");
+    let machines = [
+        machine(64, 128, Some(24)),
+        machine(12, 16, None),
+        machine::Profile::LOW_END,
+        machine(2, 4, None),
+    ];
+    for profile in &machines {
+        let of = |switch, setting| {
+            let said = decide(switch, setting, GPU_CHOICE_READY, default_for(profile));
+            (said.gpu, said.why)
+        };
+        assert_eq!(of(None, Automatic), (false, Why::Default));
+        // The player and the command line have the last word.
+        assert_eq!(of(None, Gpu), (true, Why::Setting));
+        assert_eq!(of(None, Processor), (false, Why::Setting));
+        for setting in GroundChoice::ALL {
+            assert_eq!(of(Some(true), setting), (true, Why::CommandLine));
+            assert_eq!(of(Some(false), setting), (false, Why::CommandLine));
+        }
     }
-    // The player can choose the GPU, and "Automatic" stays the processor.
-    let of = |setting| decide(None, setting, GPU_CHOICE_READY, false).gpu;
-    assert!(of(GroundChoice::Gpu) && !of(GroundChoice::Automatic));
 }
 
 #[test]

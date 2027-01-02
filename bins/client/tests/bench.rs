@@ -96,18 +96,27 @@ fn check_convergence(convergence: &Value, out: &Path) {
     let views = convergence["views"].as_array().expect("views");
     // The golden, the pit and the room are drawn under the legacy sun (about 54 degrees up, 0.04
     // wide), and the report names that one. The water views (#368) are drawn under their own low sun,
-    // 0.3 radians up, which the report names as it is.
+    // 0.3 radians up, which the report names as it is. The glossy view (#404) has the game's sun
+    // (0.03 wide), where its slab mirrors it into the camera at (-10, 7, -6).
     for view in views {
-        if string(&view["name"]).starts_with("water_") {
-            assert!(
-                (number(&view["sun_elevation"]) - 0.3).abs() < 1e-6,
-                "{view}"
-            );
-        } else {
-            assert!(number(&view["sun_elevation"]) > 0.9, "{view}");
-        }
+        let elevation = number(&view["sun_elevation"]);
+        let radius = match string(&view["name"]) {
+            "glossy" => {
+                let mirrored = 7.0_f64.atan2(10.0_f64.hypot(6.0));
+                assert!((elevation - mirrored).abs() < 1e-6, "{view}");
+                0.03
+            }
+            name if name.starts_with("water_") => {
+                assert!((elevation - 0.3).abs() < 1e-6, "{view}");
+                0.04
+            }
+            _ => {
+                assert!(elevation > 0.9, "{view}");
+                0.04
+            }
+        };
         assert!(
-            (number(&view["sun_angular_radius"]) - 0.04).abs() < 1e-6,
+            (number(&view["sun_angular_radius"]) - radius).abs() < 1e-6,
             "{view}"
         );
     }
@@ -347,7 +356,7 @@ fn check_convergence(convergence: &Value, out: &Path) {
 }
 
 fn check_schema(report: &Value, out: &Path) {
-    assert_eq!(report["schema_version"], 49);
+    assert_eq!(report["schema_version"], 51);
     // The default is the game's own choice (#50, Part 2): hardware ray queries where the adapter
     // has them, and compute, with the reason, where it has not.
     assert_eq!(report["rt"]["requested"], "auto");

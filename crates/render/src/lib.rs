@@ -530,6 +530,19 @@ fn request_on(
 /// A device and its queue beside the renderer's ([`Renderer::side_device_maker`]).
 pub type SideDevice = (wgpu::Device, wgpu::Queue);
 
+/// What makes a [`side_device`] on `adapter`, to be called on a thread that may wait. It is an
+/// error where the adapter is no GPU.
+fn side_device_maker(
+    adapter: wgpu::Adapter,
+) -> impl FnOnce() -> std::result::Result<SideDevice, String> + Send + 'static {
+    move || {
+        if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+            return Err("there is no GPU, only a software one".to_string());
+        }
+        side_device(&adapter).map_err(|e| e.to_string())
+    }
+}
+
 /// A device and queue of their own on `adapter`, for compute work beside the frames (the fill
 /// service, #562). Each device has its own locks, its own pending writes and its own memory blocks,
 /// so a submit or a write here cannot hold back one of the renderer's. It has the adapter's limits

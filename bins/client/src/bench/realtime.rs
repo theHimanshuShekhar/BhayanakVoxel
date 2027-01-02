@@ -76,6 +76,7 @@ use super::stream::{
     Constants, Series, Sizing, Start, TestPlanet, measure_sizes, over_the_ground, percentile_99,
     test_planet_with, within_reach,
 };
+use crate::loader::gpu_maker::Handle as Maker;
 use crate::loader::{Loader, workers_for};
 use crate::scene_worker::{BLOCK_RINGS_M, Blocks, Cause, Done, Longest, Spent, UPLOAD_BUDGET};
 use crate::tool::Tool;
@@ -2019,8 +2020,23 @@ pub(crate) struct Built {
     /// The generator's artificial cost of a brick, if the run has one (`--gen-extra-us`, #242): the
     /// run reads what it charged from it at the end.
     extra: Option<Arc<ExtraCost>>,
-    /// The GPU maker of regions and its Planet, to be given the device (#562's trial).
-    gpu_regions: Option<(Planet, crate::loader::gpu_maker::Handle)>,
+    /// The GPU maker of ground and its Planet, not yet started ([`Built::start_maker`], #562).
+    gpu_regions: Option<(Planet, Maker)>,
+    /// The maker once started: the run's frames are told to it.
+    pub(crate) maker: Option<Maker>,
+}
+
+impl Built {
+    /// Starts the GPU maker of ground on `gpu`'s adapter, as the window does at "planet ready"
+    /// (#562): the device first, the fill after it on a thread of its own, so that the processor
+    /// makes the ground until it is there. Nothing where the processor makes the ground.
+    pub(crate) fn start_maker(&mut self, gpu: &Offscreen) {
+        if let Some((planet, maker)) = self.gpu_regions.take() {
+            let device = gpu.side_device_maker()();
+            maker.start_in_background(move || device, planet);
+            self.maker = Some(maker);
+        }
+    }
 }
 
 /// What a run needs to know of the world it is on.
@@ -2086,6 +2102,7 @@ fn build_full_at(hooks: &GenHooks, at: fn(&Planet) -> [f64; 3]) -> Result<Built,
     Ok(Built {
         world,
         gpu_regions: loaded.gpu_regions,
+        maker: None,
         _server: server,
         extra,
         setup: Setup {
@@ -2214,6 +2231,7 @@ fn build_on(
     Ok(Built {
         world,
         gpu_regions: None,
+        maker: None,
         _server: server,
         extra,
         setup: Setup {
@@ -2952,6 +2970,9 @@ impl NearGround {
 
 /// What the frame thread has on the world and the GPU, and the peaks over the frames.
 struct Session<'a> {
+    /// The GPU maker of ground, told of every frame as the window tells it, so that the fill takes
+    /// the same share of the GPU here as in the game (#562); and when it was last told.
+    maker: Option<(Maker, Option<Instant>)>,
     /// A walk or flight that the cold start makes before it measures the near radii (#544), and
     /// whether it ends as soon as they are all measured: a test's.
     wander: Option<Wander>,
@@ -3055,6 +3076,7 @@ impl<'a> Session<'a> {
             quick: None,
             waits: Vec::new(),
             guard_seen: None,
+            maker: None,
             step: "starting".to_string(),
             work_before,
             score_camera: false,
@@ -3115,6 +3137,13 @@ impl<'a> Session<'a> {
             .gpu
             .frame(camera, self.world.scene(), update.as_ref())?;
         let time = began.elapsed();
+        if let Some((maker, told)) = &mut self.maker {
+            let now = Instant::now();
+            let frame_ms = told
+                .replace(now)
+                .map_or(1e3 / 60.0, |told| (now - told).as_secs_f64() * 1e3);
+            maker.frame(frame_ms, gpu.passes.and_then(|p| p.total_ms), false);
+        }
         if self.near_stop.is_some() {
             self.draws.0 += 1;
             self.draws.1 += gpu.wait.as_secs_f64() * 1e3;
@@ -4346,7 +4375,10 @@ fn one_run(
     limit_ms: f64,
 ) -> Result<RunReport, Stopped> {
     let Built {
-        mut world, setup, ..
+        mut world,
+        setup,
+        maker,
+        ..
     } = built;
     // The game holds a flying camera to the Guard while it is being made. The full run starts
     // its paths with the Guard complete, so only a quick run has the hold.
@@ -4359,11 +4391,20 @@ fn one_run(
     // The work the scene thread had done before it was told to measure is the run's baseline.
     let mut session = Session::new(world, gpu, limit_ms);
     session.map_memory = setup.map.memory_bytes();
+    session.maker = maker.map(|maker| (maker, None));
     // A panic in the paths is the run's error too, with the step it was at, and the report is kept.
-    catching(|| session.paths(&setup, script)).map_err(|error| Stopped {
+    let report = catching(|| session.paths(&setup, script)).map_err(|error| Stopped {
         step: session.step.clone(),
         error,
-    })
+    });
+    // Its threads and device are not the next run's. Stopped once the World whose loader holds
+    // it is gone, as in the game.
+    let maker = session.maker.take();
+    drop(session);
+    if let Some((maker, _)) = maker {
+        maker.stop();
+    }
+    report
 }
 
 /// The radius the load measure waits for first: the ground at the player's feet (#768's trial).
@@ -4531,34 +4572,22 @@ pub fn load_near(
         LoadPlace::Coast => coast_ground,
     };
     eprintln!("load measure: machine {}", machine::profile().describe());
-    let built = build_full_at(&asked.hooks, at)?;
+    let mut built = build_full_at(&asked.hooks, at)?;
     let mut script = Script::full();
     script.stream_slice = crate::scene_worker::BACKED_UP_SLICE;
-    let Built {
-        world,
-        setup,
-        gpu_regions,
-        ..
-    } = built;
-    let mut offscreen = Offscreen::with_backend(resolution, world.scene(), asked.backend)?;
-    if let Some((planet, handle)) = &gpu_regions {
-        // A device of its own: its submits and writes hold back none of the frame's (#562).
-        let (device, queue) = offscreen.side_device()?;
-        let planet = Arc::new(planet.clone());
-        let service = render::fill::FillService::new(
-            &device,
-            &queue,
-            planet.clone(),
-            &machine::profile(),
-            crate::loader::gpu_maker::SIDE,
-        );
-        handle.start(service, planet);
-    }
+    let mut offscreen = Offscreen::with_backend(resolution, built.world.scene(), asked.backend)?;
     ran_as_asked(asked.backend, offscreen.rt(), asked.may_fall_back)?;
     offscreen.set_denoise(render::Denoise::Full);
     offscreen.set_sharpening(render::SHARPENING);
     offscreen.pin_gi_rays_to_machine();
     offscreen.set_planet_radius(f64::from(crate::tool_planet().radius));
+    built.start_maker(&offscreen);
+    let Built {
+        world,
+        setup,
+        maker,
+        ..
+    } = built;
     world.set_scene_paging(offscreen.scene_paging());
     world.set_backed_up_slice(script.stream_slice);
     world.count_soft_misses();
@@ -4567,6 +4596,7 @@ pub fn load_near(
     let mut session = Session::new(world, &mut gpu, limit_ms);
     session.near_stop = Some(LOAD_NEAR_RADII);
     session.looking = look.map(Looking::new);
+    session.maker = maker.map(|maker| (maker, None));
     let began = Instant::now();
     let (cold, path) = session.cold_start(&setup, &script)?;
     let took = began.elapsed().as_secs_f64();
@@ -4666,6 +4696,12 @@ pub fn load_near(
         session.slow_takes,
         session.longest_take_ms
     );
+    let frames = &path.frame_time;
+    println!(
+        "LOAD {place}: {} frames after planet ready: mean {:.1}, p99 {:.1}, worst {:.1} ms; over \
+         {limit_ms:.1} ms: {}",
+        frames.samples, frames.mean_ms, frames.p99_ms, frames.worst_ms, path.frames_over_limit
+    );
     let cpu_families = crate::loader::CPU_FAMILIES.load(std::sync::atomic::Ordering::Relaxed);
     let cpu_ns = crate::loader::CPU_MAKE_NS.load(std::sync::atomic::Ordering::Relaxed);
     println!(
@@ -4677,10 +4713,14 @@ pub fn load_near(
         loader.regions.refused,
         loader.regions.taken_back
     );
-    if let Some((_, handle)) = &gpu_regions {
-        for line in handle.report(place) {
+    let maker = session.maker.take();
+    // The World first, as the game does: its loader holds the maker.
+    drop(session);
+    if let Some((maker, _)) = maker {
+        for line in maker.report(place) {
             println!("{line}");
         }
+        maker.stop();
     }
     Ok(())
 }
@@ -4911,7 +4951,7 @@ fn run_once(
         step: step.to_string(),
         message: error.to_string(),
     };
-    let built = if full {
+    let mut built = if full {
         build_full(&asked.hooks)
     } else {
         build_test(&asked.hooks)
@@ -4952,6 +4992,7 @@ fn run_once(
     built.world.set_scene_paging(gpu.scene_paging());
     // What the context has, not what the flag said (#236).
     let group_regions = gpu.hardware_grouping().describe();
+    built.start_maker(&gpu);
     let mut gpu = OffscreenGpu::new(&mut gpu);
     let report = one_run(built, &mut gpu, script, limit_ms)
         .map_err(|stopped| failed(&stopped.step, stopped.error))?;
