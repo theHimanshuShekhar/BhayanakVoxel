@@ -241,11 +241,16 @@ fn break_writes(database: &Path) {
         .unwrap();
 }
 
-fn mend_writes(database: &Path) {
-    Connection::open(database)
-        .unwrap()
-        .execute_batch("DROP TRIGGER broken_journal; DROP TRIGGER broken_clock;")
+/// Mends it in one step, and hands back the connection: closing it takes time, which a test that
+/// races the writer's own retry must not spend.
+fn mend_writes(database: &Path) -> Connection {
+    let connection = Connection::open(database).unwrap();
+    connection
+        .execute_batch(
+            "BEGIN IMMEDIATE; DROP TRIGGER broken_journal; DROP TRIGGER broken_clock; COMMIT;",
+        )
         .unwrap();
+    connection
 }
 
 /// One frame of the menus with `events`, and what was chosen.
@@ -328,8 +333,9 @@ fn losing_the_changes_writes_none_of_them_and_the_world_opens_again() {
     app.go_home();
     assert!(app.menus.unsaved.is_some());
     // The disk is well again before the player chooses: still nothing more is written.
-    mend_writes(&database);
+    let mended = mend_writes(&database);
     assert!(!app.choose(Choice::Discard, true));
+    drop(mended);
     assert!(app.menus.unsaved.is_none());
     app.enter(planet, Which::World(dir.clone()));
     wait_for_the_world(&mut app);
