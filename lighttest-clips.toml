@@ -132,6 +132,8 @@ keys = [
   { frame = 299, eye = [0.0, 1.6, -8.0], yaw = 0.0, pitch = -2.0 },
 ]
 
+# The heights of a key follow the ground, not the trees: a test in testset/clips.rs holds the
+# forest's three clips out of them.
 [[clip]]
 name = "low-flight"
 title = "Fly fast and low over forest and hills as new ground appears"
@@ -142,6 +144,6 @@ frames = 300
 stream = true
 linear = true
 keys = [
-  { frame = 0, eye = [0.0, 25.0, 0.0], yaw = 0.0, pitch = -12.0 },
-  { frame = 299, eye = [0.0, 25.0, -200.0], yaw = 0.0, pitch = -12.0 },
+  { frame = 0, eye = [0.0, 30.0, 0.0], yaw = 0.0, pitch = -12.0 },
+  { frame = 299, eye = [0.0, 30.0, -200.0], yaw = 0.0, pitch = -12.0 },
 ]
