@@ -26,9 +26,11 @@
   over 100 ordinary trees; worst tree 6.5 %. Giants not checked. The effect on the neighbour's
   connectivity is not measured.
 
-## Remaining (step B, only after a message)
-- Run `flock -x /tmp/bvx-timing.lock crates/debris-trial/run-695.sh` on a quiet machine.
-- Write `docs/research/debris-trees-trial-695.md`: answers, numbers, method, not tested, advice.
+## Step B (done)
+- Measured on 2027-01-02. Report: `docs/research/debris-trees-trial-695.md`, pictures beside it.
+- The felling job now builds the recommended shape (all limbs and the butt). `JOBS=1` runs only the
+  job rows.
+- Nothing remains for this trial. The report lists the costs to fix and what was not tested.
 
 ## Gotchas
 - A private copy of the world map is in `target/trial-cache`; the script uses it when it is there.
