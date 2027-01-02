@@ -39,6 +39,14 @@ impl Fly {
         self.held[action as usize] = pressed;
     }
 
+    /// The same, with every key let go.
+    pub fn released(&self) -> Fly {
+        Fly {
+            flight: self.flight,
+            ..Fly::default()
+        }
+    }
+
     /// Whether the character's flight is on.
     pub fn flight(&self) -> bool {
         self.flight

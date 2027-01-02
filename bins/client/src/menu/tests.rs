@@ -6,6 +6,7 @@ use egui::{
 };
 
 use super::controls::{self, Kind, ListRow, Toasts};
+use super::home::{self, Choice, Home, Page, View};
 use super::test_page::TestPage;
 use super::{motion, theme};
 
@@ -698,5 +699,163 @@ fn a_measure_reports_the_frames_with_no_menu_and_then_with_the_full_one() {
             .unwrap()
             .measure
             .is_none()
+    );
+}
+
+fn home_view<'a>(unsaved: Option<&'a str>) -> View<'a> {
+    View {
+        now: std::time::SystemTime::UNIX_EPOCH,
+        reduce_motion: false,
+        picture: None,
+        fresh_seed: 7,
+        unsaved,
+    }
+}
+
+/// One frame of Home with `events`, and what was chosen.
+fn home_frame(
+    rig: &mut Rig,
+    home: &mut Home,
+    unsaved: Option<&str>,
+    events: Vec<Event>,
+) -> Option<Choice> {
+    let mut choice = None;
+    rig.pass(events, |ui| {
+        choice = home.show(ui, &home_view(unsaved)).or(choice.take());
+    });
+    choice
+}
+
+/// `keys` pressed one after another on Home, and what was chosen.
+fn home_keys(rig: &mut Rig, home: &mut Home, keys: &[Key]) -> Option<Choice> {
+    let mut choice = None;
+    for &key in keys {
+        choice = home_frame(rig, home, None, vec![press(key)]).or(choice);
+        choice = home_frame(rig, home, None, vec![]).or(choice);
+    }
+    choice
+}
+
+/// Home on its rail, drawn twice so that it has its focus.
+fn home_up(worlds: Vec<save::SaveSummary>) -> (Rig, Home) {
+    let (mut rig, mut home) = (Rig::new(), Home::default());
+    home.worlds = worlds;
+    home.turn_to(Page::Rail);
+    home_frame(&mut rig, &mut home, None, vec![]);
+    home_frame(&mut rig, &mut home, None, vec![]);
+    (rig, home)
+}
+
+fn a_world() -> save::SaveSummary {
+    save::SaveSummary {
+        dir: "/nowhere".into(),
+        id: "one".into(),
+        name: "One".into(),
+        seed: 1,
+        radius: 1000,
+        played: None,
+        problem: None,
+    }
+}
+
+#[test]
+fn the_keys_reach_every_line_of_home_and_come_back() {
+    // With no World there is no Continue: the first line is Worlds.
+    let (mut rig, mut home) = home_up(Vec::new());
+    assert_eq!(home_keys(&mut rig, &mut home, &[Key::Enter]), None);
+    assert_eq!(home.page, Page::Worlds);
+    home_keys(&mut rig, &mut home, &[Key::Escape]);
+    assert_eq!(home.page, Page::Rail);
+    home_keys(&mut rig, &mut home, &[Key::ArrowDown, Key::Enter]);
+    assert_eq!(home.page, Page::NewWorld);
+    home_keys(&mut rig, &mut home, &[Key::Escape]);
+    home_keys(
+        &mut rig,
+        &mut home,
+        &[Key::ArrowDown, Key::ArrowDown, Key::Enter],
+    );
+    assert_eq!(home.page, Page::Settings);
+    home_keys(&mut rig, &mut home, &[Key::Escape]);
+    let down = [Key::ArrowDown; 3];
+    home_keys(&mut rig, &mut home, &down);
+    assert_eq!(
+        home_keys(&mut rig, &mut home, &[Key::Enter]),
+        Some(Choice::Quit)
+    );
+
+    let (mut rig, mut home) = home_up(vec![a_world()]);
+    assert_eq!(
+        home_keys(&mut rig, &mut home, &[Key::Enter]),
+        Some(Choice::Open(Box::new(a_world())))
+    );
+}
+
+#[test]
+fn a_new_world_is_filled_in_and_three_key_presses_make_it() {
+    let (mut rig, mut home) = home_up(Vec::new());
+    let keys = [Key::ArrowDown, Key::Enter, Key::Enter];
+    let Some(Choice::Create { name, seed, .. }) = home_keys(&mut rig, &mut home, &keys) else {
+        panic!("no World was asked for");
+    };
+    assert!(!name.is_empty());
+    assert_eq!(seed, "7", "the fresh seed");
+}
+
+#[test]
+fn a_click_chooses_a_line_of_home() {
+    let (mut rig, mut home) = home_up(Vec::new());
+    // The first line of the rail, as drawn for 1280×720.
+    let at = pos2(200.0, 200.0);
+    home_frame(&mut rig, &mut home, None, vec![Event::PointerMoved(at)]);
+    home_frame(
+        &mut rig,
+        &mut home,
+        None,
+        vec![Event::PointerMoved(at), button(at, true)],
+    );
+    home_frame(&mut rig, &mut home, None, vec![button(at, false)]);
+    assert_eq!(home.page, Page::Worlds);
+}
+
+#[test]
+fn a_save_that_was_not_written_takes_over_home_and_is_not_given_up_by_accident() {
+    let (mut rig, mut home) = home_up(vec![a_world()]);
+    home_frame(&mut rig, &mut home, Some("no space left"), vec![]);
+    home_frame(&mut rig, &mut home, Some("no space left"), vec![]);
+    let chosen = home_frame(
+        &mut rig,
+        &mut home,
+        Some("no space left"),
+        vec![press(Key::Enter)],
+    );
+    assert_eq!(chosen, Some(Choice::Retry));
+}
+
+#[test]
+fn the_panel_in_a_world_is_worked_with_the_keys() {
+    let mut rig = Rig::new();
+    let chosen = |rig: &mut Rig, events: Vec<Event>| {
+        let mut choice = None;
+        rig.pass(events, |ui| {
+            choice = home::in_world(ui).or(choice.take());
+        });
+        choice
+    };
+    chosen(&mut rig, vec![]);
+    chosen(&mut rig, vec![]);
+    assert_eq!(
+        chosen(&mut rig, vec![press(Key::Enter)]),
+        Some(Choice::Resume)
+    );
+    assert_eq!(
+        chosen(&mut rig, vec![press(Key::Escape)]),
+        Some(Choice::Resume)
+    );
+    chosen(&mut rig, vec![]);
+    chosen(&mut rig, vec![press(Key::ArrowDown)]);
+    chosen(&mut rig, vec![]);
+    assert_eq!(
+        chosen(&mut rig, vec![press(Key::Enter)]),
+        Some(Choice::SaveAndQuit)
     );
 }

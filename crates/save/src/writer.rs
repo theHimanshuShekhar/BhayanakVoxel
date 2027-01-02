@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -31,11 +31,22 @@ pub enum SaveError {
     Exists(PathBuf),
     Io(String),
     Database(String),
-    SchemaVersion { found: u32, expected: u32 },
-    GeneratorVersion { found: u32, expected: u32 },
-    ProtocolVersion { found: u16, expected: u16 },
+    SchemaVersion {
+        found: u32,
+        expected: u32,
+    },
+    GeneratorVersion {
+        found: u32,
+        expected: u32,
+    },
+    ProtocolVersion {
+        found: u16,
+        expected: u16,
+    },
     Corrupt(String),
     Write(String),
+    /// A writer that was told to give up has not ended yet, so its Save is not opened again.
+    Busy(PathBuf),
 }
 
 impl std::fmt::Display for SaveError {
@@ -59,6 +70,10 @@ impl std::fmt::Display for SaveError {
             ),
             Self::Corrupt(why) => write!(f, "damaged Save: {why}"),
             Self::Write(why) => write!(f, "Save write failed: {why}"),
+            Self::Busy(_) => write!(
+                f,
+                "the disk is still not answering about this World: try again in a moment"
+            ),
         }
     }
 }
@@ -376,13 +391,51 @@ fn read_journal(conn: &mut Connection) -> Result<(Vec<JournalRecord>, usize), Sa
     Ok((valid, dropped))
 }
 
+/// How long [`Save::finish`] waits for the writer to answer.
+const CLOSE_WAIT: Duration = Duration::from_secs(30);
+
+/// How long [`open`] waits for a writer that was left behind to end.
+const LEFT_BEHIND_WAIT: Duration = Duration::from_secs(2);
+
+/// The writer threads that no [`Save`] holds any more but that have not ended, each with its
+/// database: those of a discarded Save, and of one dropped while its close failed.
+static LEFT_BEHIND: Mutex<Vec<(PathBuf, JoinHandle<()>)>> = Mutex::new(Vec::new());
+
+fn left_behind() -> MutexGuard<'static, Vec<(PathBuf, JoinHandle<()>)>> {
+    LEFT_BEHIND.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Waits until no writer that was left behind has the database at `path`. One that is still there
+/// after a while is an error: a second writer on the same database would mix the two up.
+fn wait_for_the_writers_left_behind(path: &Path) -> Result<(), SaveError> {
+    let began = Instant::now();
+    loop {
+        {
+            let mut left = left_behind();
+            left.retain(|(_, thread)| !thread.is_finished());
+            if !left.iter().any(|(of, _)| of == path) {
+                return Ok(());
+            }
+        }
+        if began.elapsed() >= LEFT_BEHIND_WAIT {
+            return Err(SaveError::Busy(path.to_path_buf()));
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// A Save's writer thread handle: send it commands (or give a clone to the server), and query the
 /// last write error. All disk work happens on the writer thread.
 pub struct Save {
     commands: Sender<SaveCommand>,
     errors: Arc<Mutex<Option<String>>>,
     thread: Option<JoinHandle<()>>,
+    /// The writer thread panicked: what it held is gone, and no close of this Save succeeds.
+    broken: bool,
     path: PathBuf,
+    /// Set by [`Save::discard`]: the writer commits nothing from then on, and ends.
+    given_up: Arc<AtomicBool>,
+    close_wait: Duration,
 }
 
 impl Save {
@@ -395,15 +448,29 @@ impl Save {
         let (commands, receiver) = mpsc::channel();
         let errors = Arc::new(Mutex::new(None));
         let thread_errors = Arc::clone(&errors);
+        let given_up = Arc::new(AtomicBool::new(false));
+        let thread_given_up = Arc::clone(&given_up);
         let thread = thread::Builder::new()
             .name("save-writer".into())
-            .spawn(move || writer_loop(conn, receiver, thread_errors, players, clocks))
+            .spawn(move || {
+                writer_loop(
+                    conn,
+                    receiver,
+                    thread_errors,
+                    players,
+                    clocks,
+                    &thread_given_up,
+                );
+            })
             .expect("cannot start the Save writer thread");
         Self {
             commands,
             errors,
             thread: Some(thread),
+            broken: false,
             path,
+            given_up,
+            close_wait: CLOSE_WAIT,
         }
     }
 
@@ -458,27 +525,66 @@ impl Save {
         }
     }
 
-    /// Checkpoints the writer thread's metadata and closes it: called once, on shutdown.
+    /// Writes what the writer still holds (the Journal, the players, the clocks) and closes it.
+    ///
+    /// When this returns an error nothing has been thrown away: the writer keeps running with
+    /// what it holds, and another call tries again (#832). Calling it after it has succeeded does
+    /// nothing.
     pub fn finish(&mut self) -> Result<(), SaveError> {
         let Some(thread) = self.thread.take() else {
-            return Ok(());
+            return if self.broken {
+                Err(SaveError::Write("the Save writer panicked".into()))
+            } else {
+                Ok(())
+            };
         };
         let (reply, answer) = mpsc::channel();
-        let sent = self.send(SaveCommand::Shutdown(reply));
-        let result = match sent {
-            Err(error) => Err(error),
-            Ok(()) => match answer.recv_timeout(Duration::from_secs(30)) {
-                Ok(Ok(())) => Ok(()),
-                Ok(Err(error)) => Err(SaveError::Write(error)),
-                Err(_) => Err(SaveError::Write(
-                    "the Save writer did not answer shutdown".into(),
-                )),
-            },
-        };
-        let joined = thread
-            .join()
-            .map_err(|_| SaveError::Write("the Save writer panicked".into()));
-        result.and(joined)
+        // A send that fails, or a reply that is dropped, means that the writer has ended or is
+        // ending by itself: after an earlier close that answered too late, or because it
+        // panicked, which the join below tells apart.
+        if self.send(SaveCommand::Shutdown(reply)).is_ok() {
+            match answer.recv_timeout(self.close_wait) {
+                Ok(Ok(())) | Err(RecvTimeoutError::Disconnected) => {}
+                Ok(Err(error)) => {
+                    self.thread = Some(thread);
+                    return Err(SaveError::Write(error));
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    self.thread = Some(thread);
+                    return Err(SaveError::Write(
+                        "the Save writer did not answer shutdown".into(),
+                    ));
+                }
+            }
+        }
+        // The writer only ends, short of a panic, once all that it held is written.
+        match thread.join() {
+            Ok(()) => Ok(()),
+            Err(_) => {
+                self.broken = true;
+                Err(SaveError::Write("the Save writer panicked".into()))
+            }
+        }
+    }
+
+    /// Gives up what the writer still holds: it commits nothing from now on, whatever is queued,
+    /// and ends. This does not wait for it. A write that it is in the middle of is rolled back,
+    /// unless it is already being committed. [`open`] does not open this Save again until the
+    /// writer has ended.
+    pub fn discard(mut self) {
+        self.given_up.store(true, Ordering::SeqCst);
+        // Wakes a writer that waits for commands.
+        let (reply, _) = mpsc::channel();
+        let _ = self.send(SaveCommand::Shutdown(reply));
+        if let Some(thread) = self.thread.take() {
+            left_behind().push((self.path.clone(), thread));
+        }
+    }
+
+    /// For tests: how long [`Save::finish`] waits for the writer.
+    #[doc(hidden)]
+    pub fn set_close_wait(&mut self, wait: Duration) {
+        self.close_wait = wait;
     }
 
     /// Takes the latest write error reported by the writer thread, if one happened since the
@@ -495,7 +601,12 @@ impl Save {
 
 impl Drop for Save {
     fn drop(&mut self) {
-        let _ = self.finish();
+        if self.finish().is_err()
+            && let Some(thread) = self.thread.take()
+        {
+            // It writes once more when its channel closes: nothing else opens the Save till then.
+            left_behind().push((self.path.clone(), thread));
+        }
     }
 }
 
@@ -578,6 +689,7 @@ pub fn open(dir: &Path) -> Result<OpenedSave, SaveError> {
     if !path.exists() {
         return Err(SaveError::Missing(path));
     }
+    wait_for_the_writers_left_behind(&path)?;
     let raw = read_meta_raw(&path)?;
     check_versions(&raw)?;
     let mut conn = open_writable(&path)?;
@@ -662,23 +774,13 @@ pub fn find_or_create(
     make_meta: impl FnOnce(&str) -> Meta,
     bodies: &[BodyRecord],
 ) -> Result<SaveOpen, SaveError> {
-    let root = saves_root(data_root);
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    match fs::read_dir(&root) {
-        Ok(entries) => {
-            for entry in entries {
-                let entry = entry.map_err(|e| io_error("cannot read a Save folder entry", e))?;
-                let dir = entry.path();
-                if database_path(&dir).is_file() {
-                    dirs.push(dir);
-                }
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(io_error("cannot read the Saves folder", error)),
-    }
-    dirs.sort();
-    for dir in dirs {
+    // New World makes more than one Save of a seed and radius: the one played last is taken.
+    let mut dirs: Vec<(Option<SystemTime>, PathBuf)> = save_dirs(data_root)?
+        .into_iter()
+        .map(|dir| (last_written(&database_path(&dir)), dir))
+        .collect();
+    dirs.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    for (_, dir) in dirs {
         let path = database_path(&dir);
         let raw = read_meta_raw(&path)?;
         if raw.meta.seed != seed {
@@ -693,16 +795,104 @@ pub fn find_or_create(
             loaded: Some(opened.loaded),
         });
     }
+    let save = create_new(data_root, make_meta, bodies)?;
+    Ok(SaveOpen { save, loaded: None })
+}
+
+/// Creates a Save of its own under `data_root/saves`, with a fresh fixed Save id, even when one of
+/// the same seed and radius is there already: "New World" on the menu.
+pub fn create_new(
+    data_root: &Path,
+    make_meta: impl FnOnce(&str) -> Meta,
+    bodies: &[BodyRecord],
+) -> Result<Save, SaveError> {
     let id = loop {
         let id = new_save_id();
         if !save_dir(data_root, &id).exists() {
             break id;
         }
     };
-    let meta = make_meta(&id);
-    let dir = save_dir(data_root, &id);
-    let save = create(&dir, &meta, bodies)?;
-    Ok(SaveOpen { save, loaded: None })
+    create(&save_dir(data_root, &id), &make_meta(&id), bodies)
+}
+
+/// Every folder under `data_root/saves` that holds a Save database.
+fn save_dirs(data_root: &Path) -> Result<Vec<PathBuf>, SaveError> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    match fs::read_dir(saves_root(data_root)) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(|e| io_error("cannot read a Save folder entry", e))?;
+                let dir = entry.path();
+                if database_path(&dir).is_file() {
+                    dirs.push(dir);
+                }
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(io_error("cannot read the Saves folder", error)),
+    }
+    Ok(dirs)
+}
+
+/// What a list of Saves shows about one of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaveSummary {
+    /// The Save's folder, for [`open`].
+    pub dir: PathBuf,
+    /// The fixed Save id, which also names its pictures ([`crate::pictures_of`]).
+    pub id: String,
+    pub name: String,
+    pub seed: u64,
+    /// The home body's radius in Voxels; 0 when it cannot be read.
+    pub radius: i32,
+    /// When the database was last written: the last time it was played.
+    pub played: Option<SystemTime>,
+    /// Why this build cannot open it, when it cannot.
+    pub problem: Option<SaveError>,
+}
+
+/// Every Save under `data_root`, the one played last first. A Save that cannot be read or is of
+/// another version is listed with its [`SaveSummary::problem`]; nothing is written to it.
+pub fn list(data_root: &Path) -> Result<Vec<SaveSummary>, SaveError> {
+    let mut summaries: Vec<SaveSummary> = save_dirs(data_root)?.into_iter().map(summary).collect();
+    summaries.sort_by(|a, b| b.played.cmp(&a.played).then_with(|| a.id.cmp(&b.id)));
+    Ok(summaries)
+}
+
+/// When the database at `path`, or the log beside it, was last written.
+fn last_written(path: &Path) -> Option<SystemTime> {
+    [path.to_path_buf(), path.with_extension("db-wal")]
+        .iter()
+        .filter_map(|file| fs::metadata(file).and_then(|data| data.modified()).ok())
+        .max()
+}
+
+fn summary(dir: PathBuf) -> SaveSummary {
+    let path = database_path(&dir);
+    // Read before the database is opened, which may fold a left-over log into it.
+    let played = last_written(&path);
+    let id = dir
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut summary = SaveSummary {
+        name: id.clone(),
+        id,
+        dir,
+        seed: 0,
+        radius: 0,
+        played,
+        problem: None,
+    };
+    let read = read_meta_raw(&path).and_then(|raw| {
+        summary.name = raw.meta.name.clone();
+        summary.seed = raw.meta.seed;
+        summary.radius = body_radius_ro(&path, BodyId::HOME)?
+            .ok_or_else(|| SaveError::Corrupt("the Save has no home body".into()))?;
+        check_versions(&raw)
+    });
+    summary.problem = read.err();
+    summary
 }
 
 fn new_save_id() -> String {
@@ -730,6 +920,14 @@ fn report(errors: &Arc<Mutex<Option<String>>>, message: String) {
     }
 }
 
+/// Commits `tx`, unless the Save was given up meanwhile: then dropping it rolls it back.
+fn commit(tx: rusqlite::Transaction<'_>, given_up: &AtomicBool) -> Result<(), String> {
+    if given_up.load(Ordering::SeqCst) {
+        return Err("the changes were given up".into());
+    }
+    tx.commit().map_err(db_string)
+}
+
 fn insert_journal(conn: &Connection, seq: u64, body: BodyId, bytes: &[u8]) -> Result<(), String> {
     let seq = i64::try_from(seq).map_err(|_| format!("journal sequence {seq} is too large"))?;
     conn.execute(
@@ -754,6 +952,7 @@ fn advance_journal_seq(conn: &Connection, seq: u64) -> Result<(), String> {
 fn flush_journal(
     conn: &mut Connection,
     journal: &mut Vec<(u64, BodyId, Vec<u8>)>,
+    given_up: &AtomicBool,
 ) -> Result<(), String> {
     if journal.is_empty() {
         return Ok(());
@@ -766,7 +965,7 @@ fn flush_journal(
         insert_journal(&tx, *seq, *body, bytes)?;
     }
     advance_journal_seq(&tx, last)?;
-    tx.commit().map_err(db_string)?;
+    commit(tx, given_up)?;
     journal.clear();
     Ok(())
 }
@@ -819,6 +1018,7 @@ fn write_checkpoint(
     checkpoint: &Checkpoint,
     players: &BTreeMap<u8, PlayerRecord>,
     clocks: &BTreeMap<BodyId, (f64, f64)>,
+    given_up: &AtomicBool,
 ) -> Result<(), String> {
     let mut prepared: Vec<(BrickCoord, Vec<u8>)> = Vec::with_capacity(checkpoint.bricks.len());
     for (coord, brick) in &checkpoint.bricks {
@@ -855,7 +1055,7 @@ fn write_checkpoint(
     tx.execute("DELETE FROM journal WHERE seq <= ?1", params![through])
         .map_err(db_string)?;
     advance_journal_seq(&tx, checkpoint.through_seq)?;
-    tx.commit().map_err(db_string)?;
+    commit(tx, given_up)?;
     Ok(())
 }
 
@@ -864,6 +1064,7 @@ fn finish_writer(
     journal: &mut Vec<(u64, BodyId, Vec<u8>)>,
     players: &BTreeMap<u8, PlayerRecord>,
     clocks: &BTreeMap<BodyId, (f64, f64)>,
+    given_up: &AtomicBool,
 ) -> Result<(), String> {
     let last = journal.iter().map(|(seq, _, _)| *seq).max();
     let tx = conn
@@ -877,7 +1078,7 @@ fn finish_writer(
     }
     write_players(&tx, players)?;
     write_clocks(&tx, clocks)?;
-    tx.commit().map_err(db_string)?;
+    commit(tx, given_up)?;
     journal.clear();
     Ok(())
 }
@@ -888,6 +1089,7 @@ fn writer_loop(
     errors: Arc<Mutex<Option<String>>>,
     mut players: BTreeMap<u8, PlayerRecord>,
     mut clocks: BTreeMap<BodyId, (f64, f64)>,
+    given_up: &AtomicBool,
 ) {
     let mut journal: Vec<(u64, BodyId, Vec<u8>)> = Vec::new();
     let mut flush_deadline: Option<Instant> = None;
@@ -896,7 +1098,12 @@ fn writer_loop(
         let timeout = flush_deadline.map_or(idle, |deadline| {
             deadline.saturating_duration_since(Instant::now())
         });
-        match receiver.recv_timeout(timeout) {
+        let received = receiver.recv_timeout(timeout);
+        // Looked at before each command, so that nothing queued behind a discard is written.
+        if given_up.load(Ordering::SeqCst) {
+            break;
+        }
+        match received {
             Ok(command) => match command {
                 SaveCommand::Append {
                     body,
@@ -909,7 +1116,7 @@ fn writer_loop(
                     }
                 }
                 SaveCommand::Checkpoint(checkpoint) => {
-                    match write_checkpoint(&mut conn, &checkpoint, &players, &clocks) {
+                    match write_checkpoint(&mut conn, &checkpoint, &players, &clocks, given_up) {
                         Ok(()) => {
                             journal.retain(|(seq, _, _)| *seq > checkpoint.through_seq);
                         }
@@ -927,7 +1134,7 @@ fn writer_loop(
                     clocks.insert(body, (seconds, day_length));
                 }
                 SaveCommand::Flush(reply) => {
-                    let result = flush_journal(&mut conn, &mut journal);
+                    let result = flush_journal(&mut conn, &mut journal, given_up);
                     if let Err(error) = &result {
                         report(&errors, format!("journal flush failed: {error}"));
                     }
@@ -939,17 +1146,23 @@ fn writer_loop(
                     };
                 }
                 SaveCommand::Shutdown(reply) => {
-                    let result = finish_writer(&mut conn, &mut journal, &players, &clocks);
+                    let result =
+                        finish_writer(&mut conn, &mut journal, &players, &clocks, given_up);
                     if let Err(error) = &result {
                         report(&errors, format!("shutdown checkpoint failed: {error}"));
                     }
+                    let closed = result.is_ok();
                     let _ = reply.send(result);
-                    break;
+                    if closed {
+                        break;
+                    }
+                    // Nothing is thrown away: try again in a while, or when asked again.
+                    flush_deadline = (!journal.is_empty()).then(|| Instant::now() + JOURNAL_FLUSH);
                 }
             },
             Err(RecvTimeoutError::Timeout) => {
                 if flush_deadline.is_some() {
-                    if let Err(error) = flush_journal(&mut conn, &mut journal) {
+                    if let Err(error) = flush_journal(&mut conn, &mut journal, given_up) {
                         report(&errors, format!("journal flush failed: {error}"));
                     }
                     flush_deadline = if journal.is_empty() {
@@ -960,7 +1173,9 @@ fn writer_loop(
                 }
             }
             Err(RecvTimeoutError::Disconnected) => {
-                if let Err(error) = finish_writer(&mut conn, &mut journal, &players, &clocks) {
+                if let Err(error) =
+                    finish_writer(&mut conn, &mut journal, &players, &clocks, given_up)
+                {
                     report(&errors, format!("shutdown checkpoint failed: {error}"));
                 }
                 break;

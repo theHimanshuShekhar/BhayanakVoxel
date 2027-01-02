@@ -840,6 +840,10 @@ pub fn spawn(
                 }
                 last = now;
             }
+            // What was sent before the stop was asked for is still taken: the last tick may have
+            // read the clients just before an Edit was sent, and that Edit must not be lost when
+            // the game closes right after it (#832).
+            server.tick(&clients);
             server
         })
     };
@@ -893,6 +897,26 @@ mod tests {
             spawn: 1,
             position: [0.0; 3],
         }
+    }
+
+    #[test]
+    fn an_edit_sent_just_before_the_stop_is_applied() {
+        let (client, end) = loopback();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let handle = spawn(
+            move || {
+                // Held until the stop has been asked for, so no tick of the loop runs.
+                let _ = wait.recv();
+                Server::new(stone_store(), [0.0; 3]).without_dig_timing()
+            },
+            vec![end],
+        );
+        client.send(stand()).unwrap();
+        client.send(dig(0, [3, 3, 3], 2)).unwrap();
+        handle.stop.store(true, Ordering::SeqCst);
+        go.send(()).unwrap();
+        let server = handle.stop();
+        assert_eq!(server.store().get(VoxelCoord([3, 3, 3])), None);
     }
 
     #[test]

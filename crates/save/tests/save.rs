@@ -714,6 +714,225 @@ fn find_or_create_uses_a_folder_named_by_the_fixed_save_id_and_reuses_it() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// Makes every write of the Journal and of the clocks fail, as a full or broken disk would, until
+/// [`mend_writes`].
+fn break_writes(save: &Save) {
+    Connection::open(save.database())
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER broken_journal BEFORE INSERT ON journal \
+             BEGIN SELECT RAISE(ABORT, 'no space left'); END; \
+             CREATE TRIGGER broken_clock BEFORE INSERT ON clock \
+             BEGIN SELECT RAISE(ABORT, 'no space left'); END;",
+        )
+        .unwrap();
+}
+
+fn mend_writes(save: &Save) {
+    Connection::open(save.database())
+        .unwrap()
+        .execute_batch("DROP TRIGGER broken_journal; DROP TRIGGER broken_clock;")
+        .unwrap();
+}
+
+/// A close that cannot write says so and keeps what it holds, so that it can be tried again (#832).
+#[test]
+fn a_failed_close_keeps_the_edits_and_a_second_close_writes_them() {
+    let dir = scratch("failed-close").join("save");
+    let mut save = save::create(&dir, &test_meta("closing"), &test_bodies()).unwrap();
+    break_writes(&save);
+    let op = EditOp::dig_sphere(VoxelCoord([1, 2, 3]), 2);
+    save.sender()
+        .send(sim::persist::SaveCommand::Append {
+            body: BodyId::HOME,
+            global_seq: 1,
+            bytes: net::encode_journal_entry(1, &op).to_vec(),
+        })
+        .unwrap();
+    save.set_clock(BodyId::HOME, 42.0, 1200.0).unwrap();
+    save.set_player(0, test_player()).unwrap();
+
+    let failed = save.finish().unwrap_err();
+    assert!(failed.to_string().contains("no space left"), "{failed}");
+    assert!(save.take_error().is_some(), "the failure is reported");
+    assert!(save.finish().is_err(), "it still cannot write");
+
+    mend_writes(&save);
+    save.finish().unwrap();
+    save.finish().unwrap();
+    let loaded = save::open(&dir).unwrap().loaded;
+    assert_eq!(loaded.journal.len(), 1, "the Edit was kept");
+    assert_eq!(loaded.players, vec![(0, test_player())]);
+    assert_eq!(loaded.clock.unwrap().seconds, 42.0);
+}
+
+/// Holds the database's write lock, so that the writer waits as on a disk that does not answer.
+fn hold_the_disk(database: &Path) -> Connection {
+    let lock = Connection::open(database).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    lock
+}
+
+/// A Save with one Edit that its writer has not written yet.
+fn with_an_unwritten_edit(dir: &Path) -> Save {
+    let save = save::create(dir, &test_meta("slow"), &test_bodies()).unwrap();
+    let op = EditOp::dig_sphere(VoxelCoord([1, 2, 3]), 2);
+    save.sender()
+        .send(sim::persist::SaveCommand::Append {
+            body: BodyId::HOME,
+            global_seq: 1,
+            bytes: net::encode_journal_entry(1, &op).to_vec(),
+        })
+        .unwrap();
+    save.set_clock(BodyId::HOME, 42.0, 1200.0).unwrap();
+    save
+}
+
+/// A close that took too long and succeeded afterwards is not a failure when it is asked again
+/// (#832).
+#[test]
+fn a_close_that_timed_out_and_then_went_through_succeeds_when_tried_again() {
+    let dir = scratch("slow-close").join("save");
+    let mut save = with_an_unwritten_edit(&dir);
+    let lock = hold_the_disk(save.database());
+    save.set_close_wait(Duration::from_millis(200));
+    assert!(save.finish().is_err(), "the disk is held");
+    save.set_close_wait(Duration::from_secs(30));
+    let freed = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        drop(lock);
+    });
+    // Asked while the first close is still at it.
+    save.finish().unwrap();
+    save.finish().unwrap();
+    freed.join().unwrap();
+    assert_eq!(save::open(&dir).unwrap().loaded.journal.len(), 1);
+}
+
+/// A discarded Save writes nothing that was queued or half done, and is not opened again while its
+/// writer is still there (#832).
+#[test]
+fn a_discarded_save_writes_nothing_and_is_not_opened_while_its_writer_is_stuck() {
+    let dir = scratch("discard").join("save");
+    let mut save = with_an_unwritten_edit(&dir);
+    let lock = hold_the_disk(save.database());
+    save.set_close_wait(Duration::from_millis(100));
+    // One close in the writer's hands and another queued behind it.
+    assert!(save.finish().is_err());
+    assert!(save.finish().is_err());
+    let began = Instant::now();
+    save.discard();
+    assert!(began.elapsed() < Duration::from_secs(1), "discard waited");
+    assert!(
+        matches!(save::open(&dir), Err(SaveError::Busy(_))),
+        "the old writer still has the database"
+    );
+    // The disk answers, late: what the writer was writing is rolled back.
+    drop(lock);
+    let loaded = save::open(&dir).unwrap().loaded;
+    assert!(loaded.journal.is_empty());
+    assert_eq!(loaded.clock, None);
+    assert_eq!(loaded.last_seq, 0);
+}
+
+/// New World makes Saves of one seed and radius: the Planet's control takes the one played last.
+#[test]
+fn of_two_saves_of_a_planet_the_one_played_last_is_found() {
+    let root = scratch("newest");
+    let radius = test_bodies()[0].radius;
+    let mut databases: Vec<PathBuf> = (0..2)
+        .map(|_| {
+            let mut save = save::create_new(
+                &root,
+                |id| Meta::new(id, "Twin", 7, "settings"),
+                &test_bodies(),
+            )
+            .unwrap();
+            save.finish().unwrap();
+            save.database().to_path_buf()
+        })
+        .collect();
+    databases.sort();
+    // The one that sorts first by folder was played longer ago.
+    for (database, seconds) in databases.iter().zip([1000, 2000]) {
+        fs::File::options()
+            .write(true)
+            .open(database)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(seconds))
+            .unwrap();
+    }
+    let found = save::find_or_create(
+        &root,
+        7,
+        radius,
+        |id| Meta::new(id, "Third", 7, "settings"),
+        &test_bodies(),
+    )
+    .unwrap();
+    assert!(found.loaded.is_some());
+    assert_eq!(found.save.database(), databases[1]);
+}
+
+#[test]
+fn a_new_world_is_a_save_of_its_own_and_the_list_puts_the_last_played_first() {
+    let root = scratch("list");
+    assert!(save::list(&root).unwrap().is_empty());
+    let make = |name: &'static str| {
+        let mut save = save::create_new(
+            &root,
+            |id| Meta::new(id, name, 7, "settings"),
+            &test_bodies(),
+        )
+        .unwrap();
+        save.finish().unwrap();
+        save.database().to_path_buf()
+    };
+    let first = make("First");
+    let second = make("Second");
+    assert_ne!(first, second, "the same seed and radius make another Save");
+
+    let played_at = |path: &Path, seconds: u64| {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(seconds))
+            .unwrap();
+    };
+    played_at(&first, 2000);
+    played_at(&second, 1000);
+    let names = |list: &[save::SaveSummary]| -> Vec<String> {
+        list.iter().map(|save| save.name.clone()).collect()
+    };
+    let list = save::list(&root).unwrap();
+    assert_eq!(names(&list), ["First", "Second"]);
+    assert_eq!((list[0].seed, list[0].radius), (7, 1000));
+    assert!(list.iter().all(|save| save.problem.is_none()));
+
+    // A Save of another version and a damaged one are listed with why, and left as they are.
+    Connection::open(&second)
+        .unwrap()
+        .execute("UPDATE meta SET generator_version = 1", [])
+        .unwrap();
+    let damaged = save::saves_root(&root).join("damaged");
+    fs::create_dir_all(&damaged).unwrap();
+    fs::write(save::database_path(&damaged), b"not a database").unwrap();
+    let list = save::list(&root).unwrap();
+    assert_eq!(list.len(), 3);
+    let problem = |name: &str| list.iter().find(|save| save.name == name).unwrap();
+    assert!(problem("First").problem.is_none());
+    assert!(matches!(
+        problem("Second").problem,
+        Some(SaveError::GeneratorVersion { found: 1, .. })
+    ));
+    assert!(problem("damaged").problem.is_some());
+    assert_eq!(
+        fs::read(save::database_path(&damaged)).unwrap(),
+        b"not a database"
+    );
+}
+
 #[test]
 fn paths_keep_saves_in_the_data_folder_apart_from_caches() {
     use std::ffi::OsString;

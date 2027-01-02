@@ -10,14 +10,18 @@
 //!
 //! Sizes are as drawn for a 1280×720 window, times [`theme::unit`]. The menus use their own named
 //! font families and paint themselves, so egui's style, and with it the F1 panel, stays as it was.
-//! No screen uses the panels, colours or rows yet but the [`test_page`].
+//! Home and the panel in a World are [`home`], with [`backdrop`] behind Home and [`wipe`] between
+//! the two (#832). `crate::flow` moves between them.
 
+pub mod backdrop;
 pub mod controls;
+pub mod home;
 pub mod measure;
 pub mod motion;
 pub mod shots;
 pub mod test_page;
 pub mod theme;
+pub mod wipe;
 
 /// What `client menu-test` shows and does instead of play.
 pub struct MenuTest {
