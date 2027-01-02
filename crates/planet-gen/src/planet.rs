@@ -101,16 +101,16 @@ use surface::{Column, Cover, Mixer};
 pub use surface::{REEF, SNOWLINE};
 pub use trees::{
     BAND as RIPARIAN_BAND, BARK, BARK_MATERIALS, BLADE_REACH, BLUE_FLOWERS, BRIGHT_GRASS,
-    BROWN_CAP, CACTUS, COARSE_CACHE_MEMORY, CONIFER_NEEDLES, COVER_DENSITY, COVER_DOWN_REACH,
-    COVER_KINDS, COVER_MATERIALS, COVER_MAX_LEVEL, COVER_SIDE_REACH, COVER_UP_REACH, CoarseBudget,
-    DEEP_GRASS, DOWN_REACH as PLANT_DOWN_REACH, DRY_GRASS_TUFT, DRY_LEAVES, FERN, GIANT_DOWN_REACH,
-    GIANT_SIDE_REACH, GIANT_UP_REACH, GRASS_TIP, GRASS_TUFT, Grove, HollowRoom, JUNGLE_LEAVES,
-    KELP_MEMORY, KELP_WATER, KIND_NAMES as PLANT_KINDS, Kind as PlantKind, LEAF_MATERIALS, LEAVES,
-    MAX_LEVEL as PLANT_MAX_LEVEL, MIDDLE_MAX_LEVEL, MIDDLE_UP_REACH, MUSHROOM_STEM, PINK_FLOWERS,
-    PlantSite, RED_CAP, SAVANNA_LEAVES, SEAGRASS_BED, SIDE_REACH as PLANT_SIDE_REACH,
-    SITE_CELL as PLANT_SITE_CELL, STRAW_GRASS, STRAW_TIP, SiteCacheMemory,
-    UP_REACH as PLANT_UP_REACH, WHITE_FLOWERS, WOOD, YELLOW_FLOWERS, coarse_cache_bytes,
-    site_cache_bytes,
+    BROWN_CAP, BUSH_MAX_LEVEL, CACTUS, COARSE_CACHE_MEMORY, CONIFER_NEEDLES, COVER_DENSITY,
+    COVER_DOWN_REACH, COVER_KINDS, COVER_MATERIALS, COVER_MAX_LEVEL, COVER_SIDE_REACH,
+    COVER_UP_REACH, CoarseBudget, DEEP_GRASS, DOWN_REACH as PLANT_DOWN_REACH, DRY_GRASS_TUFT,
+    DRY_LEAVES, FERN, GIANT_DOWN_REACH, GIANT_SIDE_REACH, GIANT_UP_REACH, GRASS_TIP, GRASS_TUFT,
+    Grove, HollowRoom, JUNGLE_LEAVES, KELP_MEMORY, KELP_WATER, KIND_NAMES as PLANT_KINDS,
+    Kind as PlantKind, LEAF_MATERIALS, LEAVES, MAX_LEVEL as PLANT_MAX_LEVEL, MIDDLE_MAX_LEVEL,
+    MIDDLE_UP_REACH, MUSHROOM_STEM, PINK_FLOWERS, PlantSite, RED_CAP, SAVANNA_LEAVES, SEAGRASS_BED,
+    SIDE_REACH as PLANT_SIDE_REACH, SITE_CELL as PLANT_SITE_CELL, STRAW_GRASS, STRAW_TIP,
+    SiteCacheMemory, UP_REACH as PLANT_UP_REACH, WHITE_FLOWERS, WOOD, YELLOW_FLOWERS,
+    coarse_cache_bytes, site_cache_bytes,
 };
 pub(crate) use trees::{Mode, is_plant_kind};
 
@@ -796,7 +796,7 @@ impl Planet {
 
     /// This Planet without the blades of grass (#434), with its ground cover and every other
     /// Plant: for the tests that hold the coarse levels to a downsample of level 0, which the
-    /// blades' own forms (half as tall a count at level 1, paint at level 2) are not.
+    /// blades' own forms (half as tall a count at level 1, paint from level 2) are not.
     pub fn without_blades(mut self) -> Planet {
         self.blades = false;
         self
@@ -1623,7 +1623,7 @@ impl Planet {
 
     /// The ground of the brick at `coord` of mip `level` without its Plants, for a level where
     /// [`Planet::two_pass`] is true: here the terrain alone, as only the trees grow at these
-    /// levels ([`PLANT_PASS_FROM`] is above [`CRYSTAL_MAX_LEVEL`] and [`COVER_MAX_LEVEL`]).
+    /// levels ([`PLANT_PASS_FROM`] is above [`CRYSTAL_MAX_LEVEL`] and [`BUSH_MAX_LEVEL`]).
     pub fn ground_brick(&self, level: usize, coord: BrickCoord) -> Brick {
         debug_assert!(self.two_pass(level));
         self.terrain(level, coord)
@@ -1697,7 +1697,7 @@ impl Planet {
         if level <= MIDDLE_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
             self.plant_layer(trees::Layer::Middle, level, coord, brick);
         }
-        if level <= COVER_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
+        if level <= BUSH_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
             self.plant_layer(trees::Layer::Undergrowth, level, coord, brick);
         }
         self.grow_curtains(level, coord, brick);
@@ -2955,7 +2955,7 @@ impl Planet {
         clear_of_cover
             || self.plant_reach(
                 trees::Layer::Undergrowth,
-                level.min(COVER_MAX_LEVEL),
+                level.min(BUSH_MAX_LEVEL),
                 low,
                 high,
             ) == 0.0
@@ -5796,7 +5796,7 @@ pub(crate) mod tests {
         above(cover, cover)
             || planet.plant_reach(
                 trees::Layer::Undergrowth,
-                level.min(COVER_MAX_LEVEL),
+                level.min(BUSH_MAX_LEVEL),
                 low,
                 high,
             ) == 0.0

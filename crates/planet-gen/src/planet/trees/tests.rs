@@ -483,6 +483,8 @@ fn plant_layer_plain(layer: Layer, level: usize, coord: BrickCoord, brick: &mut 
         .iter()
         .flat_map(|cube| cube.iter())
         .filter(|t| t.reaches(reach_low, reach_high, size))
+        .filter(|t| layer != Layer::Trees || planet.draws_far(t.seed, level))
+        .filter(|t| layer != Layer::Undergrowth || Planet::keeps_cover(t, level))
         .collect();
     Planet::put_plants(&near, &samples, brick);
 }
@@ -3216,13 +3218,20 @@ fn a_trunk_has_no_colour_step_between_levels() {
         if points.len() < 400 {
             continue;
         }
+        // The bark's own colour: the coarse Voxels that a thin trunk gives its leaves (#790) are
+        // left out.
         let mean = |size: f64| {
-            let mut sum = [0.0; 3];
+            let (mut sum, mut of) = ([0.0; 3], 0u32);
             for &(prim, p) in &points {
-                let c = colour(tree.painted(prim, p, tree.world_of_local(p), size));
+                let m = tree.painted(prim, p, tree.world_of_local(p), size);
+                if tree.leaf == Some(m) {
+                    continue;
+                }
+                let c = colour(m);
                 sum = std::array::from_fn(|i| sum[i] + c[i]);
+                of += 1;
             }
-            sum.map(|c| c / points.len() as f64)
+            sum.map(|c| c / f64::from(of))
         };
         let (fine, coarse) = (mean(1.0), mean(4.0));
         for i in 0..3 {
@@ -3259,8 +3268,12 @@ fn moss_grows_on_trunks_in_wet_places_at_every_level() {
         }
         mossy += 1;
         for (prim, p) in on_the_bark(&wet) {
-            let has =
-                |size: f64| green.contains(&wet.painted(prim, p, wet.world_of_local(p), size));
+            let at = |size: f64| wet.painted(prim, p, wet.world_of_local(p), size);
+            // A coarse Voxel that a thin trunk gives its leaves (#790) is not bark.
+            if wet.leaf == Some(at(4.0)) {
+                continue;
+            }
+            let has = |size: f64| green.contains(&at(size));
             fine += usize::from(has(1.0));
             coarse += usize::from(has(4.0));
         }
@@ -3269,6 +3282,79 @@ fn moss_grows_on_trunks_in_wet_places_at_every_level() {
     assert!(fine > 0 && coarse > 0, "{fine} {coarse}");
     let ratio = coarse as f64 / fine as f64;
     assert!((0.8..1.25).contains(&ratio), "{fine} {coarse}");
+}
+
+/// From a Voxel of 20 cm up wood is drawn thicker than it is, and the share of it that it does
+/// not fill, `1 - true radius / drawn radius`, is the tree's own leaves (#790): none of a trunk
+/// as thick as it is drawn, none near, and none of a tree without leaves.
+#[test]
+fn thin_far_wood_takes_its_trees_leaves_in_the_share_that_it_does_not_fill() {
+    const CELLS: u32 = 20_000;
+    // The share of the Voxels of `size` that `prim`'s axis at the middle of `tree` gives `leaf`:
+    // one cell after another of the level's lattice.
+    let share = |tree: &Tree, prim: &Prim, p: [f64; 3], size: f64, leaf: Material| {
+        let of = (0..CELLS).filter(|&i| {
+            let cell = [i % 27, i / 27 % 27, i / 729].map(|c| (f64::from(c) + 0.5) * size);
+            tree.painted(prim, p, plus(tree.anchor, cell, 1.0), size) == leaf
+        });
+        of.count() as f64 / f64::from(CELLS)
+    };
+    let (mut thin, mut thick, mut near) = (0, 0, 0);
+    for tree in trees().iter().filter(|t| t.leaf.is_some()).step_by(5) {
+        let leaf = tree.leaf.unwrap();
+        let trunk = tree.prims.iter().find(|p| p.trunk && !p.leaf);
+        let Some((prim, Shape::Limb { a, ab, ra, rb, .. })) = trunk.map(|p| (p, p.shape)) else {
+            continue;
+        };
+        let p = [0, 1, 2].map(|i| f64::from(a[i]) + 0.5 * f64::from(ab[i]));
+        let radius = 0.5 * f64::from(ra + rb);
+        for size in [1.0, 2.0] {
+            assert_eq!(share(tree, prim, p, size, leaf), 0.0, "{:?}", tree.kind);
+            near += 1;
+        }
+        for size in [4.0, 8.0, 16.0] {
+            let found = share(tree, prim, p, size, leaf);
+            let want = 1.0 - radius / (size * SOLID);
+            if want <= 0.0 {
+                assert_eq!(found, 0.0, "{:?} radius {radius} size {size}", tree.kind);
+                thick += 1;
+            } else {
+                assert!(
+                    (found - want).abs() < 0.02,
+                    "{:?} radius {radius} size {size}: {found}, not {want}",
+                    tree.kind
+                );
+                thin += 1;
+            }
+        }
+        if thin > 60 && thick > 10 {
+            break;
+        }
+    }
+    assert!(thin > 60 && thick > 10 && near > 0, "{thin} {thick} {near}");
+    // A tree without leaves keeps its bark, however thin it is drawn.
+    let mut bare = 0;
+    let dead = scan()
+        .boxes
+        .iter()
+        .flat_map(|&(low, high)| planet().trees_in_box(low, high))
+        .flat_map(|cube| cube.iter().cloned().collect::<Vec<_>>())
+        .filter(|t| t.leaf.is_none() && t.kind != Kind::Cactus)
+        .take(20);
+    for tree in dead {
+        for prim in tree.prims.iter().filter(|p| !p.leaf) {
+            let Shape::Limb { a, .. } = prim.shape else {
+                continue;
+            };
+            let p = a.map(f64::from);
+            for size in [4.0, 16.0] {
+                let m = tree.painted(prim, p, tree.world_of_local(p), size);
+                assert!(!LEAF_MATERIALS.contains(&m), "{:?} {m:?}", tree.kind);
+                bare += 1;
+            }
+        }
+    }
+    assert!(bare > 100, "{bare}");
 }
 
 /// Every broad-leaved tree stands on roots that are wider than its trunk (#525).

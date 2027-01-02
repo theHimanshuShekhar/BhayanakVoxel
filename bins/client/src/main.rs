@@ -288,6 +288,22 @@ const PIXELS_PER_LINE: f32 = 20.0;
 /// it. A machine with the memory for it starts with this ([`default_bias`]).
 const DEFAULT_BIAS: f32 = 1.0;
 
+/// Where the far view's larger Voxels start, in Voxels: 500 m from the camera (the owner's first
+/// step, #790; 100 m is to follow). Nearer, the bands are those of the near bias alone. Past it a
+/// Voxel's size on screen grows with the distance, up to [`FAR_BIAS`].
+const FAR_FROM: f64 = 500.0 * VOXELS_PER_METRE;
+
+/// The far view's bias: the most output pixels one Voxel may cover past [`FAR_FROM`], on every PC
+/// (the owner's choice from pictures, #790). A near bias at or over it leaves the bands as they
+/// are.
+const FAR_BIAS: f64 = 2.0;
+
+/// The bands the client draws with at a near bias of `bias`.
+fn client_bands(bias: f32) -> Bands {
+    let bias = f64::from(bias);
+    Bands::standard(bias).coarser_past(FAR_FROM, (FAR_BIAS / bias).max(1.0))
+}
+
 /// What the client's process holds, in bytes, as a function of the LOD bias `b`:
 /// `MEMORY_FIXED + MEMORY_SCALED / b²`. Everything that grows with the draw distance (the
 /// tables, the scene's host buffers, the store) goes with `d0` squared, and `d0` with the bias,
@@ -1073,7 +1089,7 @@ fn load_with_save(
         took: ring_took,
     } = generate_ground(map, reach, RING_LEVELS, extra, water, at);
     let reserving = Instant::now();
-    let bands = Bands::standard(f64::from(default_bias()));
+    let bands = client_bands(default_bias());
     let room = room_for(bands);
     store.reserve(&room.held);
     store.reserve_water(&room.water);
@@ -2602,7 +2618,7 @@ impl App {
         let Some(world) = &mut self.world else {
             return Ok(());
         };
-        let update = world.set_bands(Bands::standard(f64::from(bias)))?;
+        let update = world.set_bands(client_bands(bias))?;
         self.show(update)
     }
 
@@ -3838,6 +3854,73 @@ mod tests {
         let low = machine::Profile::LOW_END;
         let none = Levers::for_profile(&low).detail_reach;
         assert_eq!(fine_bias(low.memory, none), bias_for(low.memory));
+    }
+
+    /// Every near bias the client can start with, 0.8 to [`MOST_BIAS`] in steps of 0.05.
+    fn near_biases() -> impl Iterator<Item = f32> {
+        (16..=60).map(|n| n as f32 / 20.0)
+    }
+
+    #[test]
+    fn far_out_a_level_starts_where_the_far_bias_says() {
+        let bands = client_bands(1.0);
+        let floor = Bands::standard(FAR_BIAS).floor(8);
+        assert!((bands.floor(8) - floor).abs() < 1e-6);
+        assert!(bands.weight() < Bands::standard(1.0).weight());
+    }
+
+    #[test]
+    fn the_far_view_leaves_the_first_500_m_as_they_were() {
+        let top = RING_LEVELS - 1;
+        for bias in near_biases() {
+            let (old, new) = (Bands::standard(f64::from(bias)), client_bands(bias));
+            for level in 0..=RING_LEVELS {
+                if old.floor(level) < FAR_FROM {
+                    assert_eq!(new.floor(level), old.floor(level), "{bias}, {level}");
+                } else {
+                    assert!(new.floor(level) >= FAR_FROM, "{bias}, {level}");
+                    assert!(new.floor(level) <= old.floor(level), "{bias}, {level}");
+                }
+            }
+            for step in 0..(FAR_FROM as u32) {
+                let distance = f64::from(step) + 0.5;
+                assert_eq!(new.level_at(distance, top), old.level_at(distance, top));
+            }
+        }
+    }
+
+    #[test]
+    fn the_far_view_ramps_up_from_500_m() {
+        // Where levels 3 to 6 start, in metres.
+        for (bias, floors) in [
+            (0.8, [507.0, 717.0, 1014.0, 1645.0]),
+            (1.0, [411.0, 641.0, 907.0, 1645.0]),
+        ] {
+            for (level, metres) in (3..).zip(floors) {
+                let got = client_bands(bias).floor(level) / VOXELS_PER_METRE;
+                assert!((got - metres).abs() < 1.0, "{bias}, {level}: {got} m");
+            }
+        }
+    }
+
+    #[test]
+    fn the_far_view_skips_no_level_at_any_near_bias() {
+        for bias in near_biases() {
+            let bands = client_bands(bias);
+            for level in 0..RING_LEVELS {
+                let (start, end) = (bands.floor(level), bands.floor(level + 1));
+                assert!(end >= start * 1.41, "{bias}, {level}: {start} to {end}");
+                assert!(end > start, "{bias}, {level}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_near_bias_at_or_over_the_far_one_changes_nothing() {
+        for bias in near_biases().filter(|&bias| f64::from(bias) >= FAR_BIAS) {
+            let old = Bands::standard(f64::from(bias));
+            assert_eq!(client_bands(bias), old, "{bias}");
+        }
     }
 
     #[test]

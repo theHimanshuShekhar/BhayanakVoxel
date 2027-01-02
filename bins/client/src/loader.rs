@@ -634,20 +634,21 @@ fn too_coarse(bands: Bands, level: usize, distance: f64) -> u8 {
     u8::try_from(level.saturating_sub(bands.level_at(distance, LEVELS - 1))).unwrap_or(u8::MAX)
 }
 
-/// The part of the bands' first two levels that is the near bubble: an eighth of `Bands::floor(2)`.
-const NEAR_SHARE: f64 = 8.0;
+/// The near bubble as a share of `Bands::scaled_d0`: an eighth of the first two levels' reach by
+/// the near bias (`4 · d0`).
+const NEAR_SHARE: f64 = 0.5;
 
 /// Whether a job at `distance` is in the near bubble, the ground at the camera's feet (#459): an
 /// eighth of the way to where the bands stop wanting levels 0 and 1, which is 25.7 m at rest on the
 /// default bands. A share of the bands and not a fixed radius, so it follows the speed and the
-/// machine's profile.
+/// machine's profile. The far view's larger Voxels ([`Bands::coarser_past`]) do not make it smaller.
 ///
 /// **All of the bubble comes before anything outside it, so it must be small** (#544). Out to
 /// `floor(2)` (205 m, as it was) it holds more bricks of levels 0 and 1 than a cold fill makes in
 /// minutes, and until they were done nothing farther out was refined at all: the world beyond 200 m
 /// stood as the coarsest blocks.
 fn near(bands: Bands, distance: f64) -> bool {
-    distance < bands.floor(2) / NEAR_SHARE
+    distance < bands.scaled_d0() * NEAR_SHARE
 }
 
 /// The half angle, in degrees, of the view cone that orders the queue (#544). Wider than the
@@ -3018,16 +3019,21 @@ mod tests {
         let low_end = Bands::standard(3.0);
         assert!(low_end.d0() < rest.d0());
         for bands in [rest, fast, low_end, bands()] {
-            let edge = bands.floor(2) / NEAR_SHARE;
+            let edge = bands.scaled_d0() * NEAR_SHARE;
             assert!(near(bands, 0.0));
             assert!(near(bands, edge - 1.0));
             assert!(!near(bands, edge));
             assert_eq!(bands.level_at(edge, LEVELS - 1), 0, "well inside level 0");
         }
         // 25.7 m at rest, half of it one level of speed on.
-        assert!((rest.floor(2) / NEAR_SHARE / 20.0 - 25.7).abs() < 0.1);
-        let between = 1.5 * fast.floor(2) / NEAR_SHARE;
+        let edge = rest.scaled_d0() * NEAR_SHARE;
+        assert!((edge / 20.0 - 25.7).abs() < 0.1);
+        let between = 1.5 * fast.scaled_d0() * NEAR_SHARE;
         assert!(near(rest, between) && !near(fast, between));
+        // The far view's larger Voxels leave it as it was, even from where the bubble ends.
+        let far = rest.coarser_past(edge, 2.0);
+        assert!(far.floor(2) < rest.floor(2));
+        assert!(near(far, edge - 1.0) && !near(far, edge));
     }
 
     #[test]
