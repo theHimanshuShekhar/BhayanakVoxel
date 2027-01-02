@@ -1308,8 +1308,8 @@ and the dependencies of the two builds cannot share the build cache with the pla
 
 ## GPU ground at levels 0 to 5 (#562): what is not cheap
 
-Full figures: `docs/research/gpu-coarse-levels-count-2027-01-01.md`. With the GPU on (the default above
-4 threads), it saves 5% to 24% of the processor's brick-making time at six places. Follow-ups:
+Full figures: `docs/research/gpu-coarse-levels-count-2027-01-01.md`. With the GPU on (it is off by
+default), it saves 5% to 24% of the processor's brick-making time at six places. Follow-ups:
 
 - Plants are most of what is left, and they stay on the processor.
 - Levels 6 to 8 stay on the processor: they gain about nothing on the GPU.
@@ -1321,7 +1321,9 @@ Full figures: `docs/research/gpu-coarse-levels-count-2027-01-01.md`. With the GP
 ## GPU ground: graphics memory (#562)
 
 The fill service runs on a device of its own and may take a thirty-second of the card, between
-96 and 512 MiB (`Profile::fill_memory_budget`). The scene's budget now leaves room for it.
+96 and 512 MiB (`Profile::fill_memory_budget`). The scene's budget now leaves room for it. It does
+so with the GPU ground off too (the default), since the player can turn it on in the settings:
+until then, the scene's budget is smaller by half the fill service's share than it could be.
 
 The sums below are the model's, not a measurement, in MiB, on a PC with more than 4 threads:
 driver share + other buffers (the 2026-12-16 figures) + what the scene reserves (1.6 times its
