@@ -1306,8 +1306,11 @@ struct PassPipelines {
     sky_probe: wgpu::ComputePipeline,
 }
 
-/// The free memory that each pipeline built at the same time is given room for. A guess, not
-/// measured: the driver's compiler holds the whole of a kernel with all its calls inlined.
+/// The free memory that each pipeline built at the same time is given room for: the driver's
+/// compiler holds the whole of a kernel with all its calls inlined. Measured on an RTX 4090 with an
+/// empty driver cache (#806), the process's private memory grew by up to 1.7 GiB for one compile at
+/// a time with ray queries (1.1 GiB without), and by 3.4 GiB (2.3 GiB) for all of them side by
+/// side. This is the largest single compile and a margin.
 const PIPELINE_BUILD_MEMORY: u64 = 2 * machine::GIB;
 
 /// How many pipelines are built at once: as many as the free `memory` has room for, up to
