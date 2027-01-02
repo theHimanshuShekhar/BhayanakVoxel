@@ -34,6 +34,7 @@ pub enum Choice {
         radius_km: u32,
     },
     ReduceMotion(bool),
+    DebugWindow(bool),
     Quit,
     /// Write the Save that could not be written.
     Retry,
@@ -58,6 +59,8 @@ pub enum Page {
 
 /// What Home shows that it does not keep itself.
 pub struct View<'a> {
+    /// The Debug window setting, as it is kept.
+    pub debug_window: bool,
     pub now: SystemTime,
     pub reduce_motion: bool,
     /// The newest saved picture of the Continue World, and its width over its height.
@@ -436,7 +439,7 @@ impl Home {
         })
     }
 
-    /// Only Reduce motion and Back. #833 builds the drawer.
+    /// Only Reduce motion, Debug window and Back. #833 builds the drawer.
     fn settings(&mut self, ui: &mut Ui, view: &View<'_>) -> Option<Choice> {
         let first = std::mem::take(&mut self.focus_first);
         let mut on = view.reduce_motion;
@@ -451,6 +454,13 @@ impl Home {
             }
             if response.changed() {
                 choice = Some(Choice::ReduceMotion(on));
+            }
+            let mut debug_window = view.debug_window;
+            let response = controls::row(ui, "Debug window", "F1 in play", |ui| {
+                controls::switch(ui, &mut debug_window, "Debug window")
+            });
+            if response.changed() {
+                choice = Some(Choice::DebugWindow(debug_window));
             }
             ui.add_space(theme::space::PAD * s);
             back = controls::button(ui, "Back", Kind::Plain).clicked();

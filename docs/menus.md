@@ -55,13 +55,13 @@ Which dials appear:
 
 | Group | Dials | Kept |
 |---|---|---|
-| Interface | Reduce motion | yes |
+| Interface | Reduce motion, Debug window (F1 in play; off shows only an fps counter) | yes |
 | Graphics | Ray tracing, Ground made by, Cloud quality, level of detail, light bounce reach, Water quality | yes |
 | Performance | Machine profile, thread, memory and video memory limits | yes, after a restart |
 | Controls | The key bindings, shown only | `bindings.toml` |
 | Developer | Picture stages, debug views, brick page settings | no |
 
-Today only Ray tracing, Cloud quality and Ground made by are kept (`settings.toml`). Time of day, day length and Weather belong to the Save, not to Settings. Rebinding keys on screen is not part of this.
+Today only Ray tracing, Cloud quality, Ground made by, Reduce motion and Debug window are kept (`settings.toml`). Time of day, day length and Weather belong to the Save, not to Settings. Rebinding keys on screen is not part of this.
 
 ### New World
 

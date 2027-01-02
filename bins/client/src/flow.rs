@@ -425,6 +425,7 @@ impl App {
                 self.grab(true);
             }
             Choice::ReduceMotion(on) => self.set_reduce_motion(on),
+            Choice::DebugWindow(on) => self.set_debug_window(on),
             Choice::Retry => {
                 self.retry_unsaved();
             }
@@ -458,10 +459,39 @@ impl App {
         if let Some(gui) = &self.gui {
             menu::motion::set_reduce_motion(&gui.ctx, on);
         }
+        self.save_settings();
+    }
+
+    fn set_debug_window(&mut self, on: bool) {
+        self.settings.debug_window = on;
+        self.save_settings();
+    }
+
+    fn save_settings(&self) {
         if let Some(path) = &self.settings_path
             && let Err(e) = self.settings.save(path)
         {
             eprintln!("warning: cannot save {}: {e}", path.display());
+        }
+    }
+
+    /// Whether the game is being played: not a flythrough, and not the menus' test page.
+    pub(crate) fn is_play(&self) -> bool {
+        self.flight_run.is_none() && self.menu_test.is_none()
+    }
+
+    /// What F1 does. In play it changes the Debug window setting, which is kept; elsewhere it
+    /// shows and hides for this run only.
+    pub(crate) fn toggle_overlay(&mut self) {
+        if let Some(flying) = &mut self.flying {
+            // A flythrough's UI is all of it or none (the hotbar too).
+            flying.hide_ui = !flying.hide_ui;
+        } else if !self.is_play() {
+            if let Some(gui) = &mut self.gui {
+                gui.visible = !gui.visible;
+            }
+        } else if self.menus.screen == Screen::World {
+            self.set_debug_window(!self.settings.debug_window);
         }
     }
 
@@ -510,6 +540,7 @@ impl App {
         menus: &mut Menus,
         ctx: &egui::Context,
         loading: bool,
+        debug_window: bool,
     ) -> Option<Choice> {
         let wiping = menus.wipe.is_up();
         let mut choice = None;
@@ -523,6 +554,7 @@ impl App {
                     ui.set_min_size(window.size());
                     menus.backdrop.show(ui);
                     let view = home::View {
+                        debug_window,
                         now: SystemTime::now(),
                         reduce_motion: menu::motion::reduce_motion(ui.ctx()),
                         picture: menus.backdrop.newest(),

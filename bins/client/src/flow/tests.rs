@@ -282,7 +282,8 @@ fn menu_frame(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) -> O
     };
     let mut choice = None;
     let mut output = ctx.run_pass(input, |ctx| {
-        choice = App::draw_menus(&mut app.menus, ctx, false).or(choice.take());
+        choice = App::draw_menus(&mut app.menus, ctx, false, app.settings.debug_window)
+            .or(choice.take());
     });
     output.textures_delta.clear();
     choice
