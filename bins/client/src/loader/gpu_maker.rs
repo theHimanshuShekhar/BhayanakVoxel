@@ -78,12 +78,13 @@ pub fn take_flags(args: &mut Vec<String>) {
 }
 
 /// Whether the GPU makes the ground on this machine when neither the command line nor the player
-/// says (#562): **the one place of the default**. It does on every PC but a low-end one
-/// ([`machine::Profile::is_low_end`]), which stays on the processor because nobody has measured
-/// the GPU's ground there. Whether there is a GPU that can do it is not asked here: the maker
-/// finds that out, and the processor makes the ground where there is none.
-pub fn default_for(profile: &machine::Profile) -> bool {
-    !profile.is_low_end()
+/// says (#562): **the one place of the default**. Off everywhere for now (2027-01-02): the GPU
+/// answers 150 to 500 ms after it is asked, so a fast low flight had coarse ground under the
+/// camera in two frames of three on the 4090, against one in a hundred on the processor. It is to
+/// be on again for every PC but a low-end one ([`machine::Profile::is_low_end`]) when that flight
+/// is as sharp as on the processor.
+pub fn default_for(_profile: &machine::Profile) -> bool {
+    false
 }
 
 /// Whether the player may choose the GPU. **On** since ground made from tiles (#777) is in: before
