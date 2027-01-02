@@ -9,7 +9,7 @@
 //! and not minutes: what is timed is the cave, not the Planet's far ground.
 
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap};
 use std::error::Error;
 use std::path::Path;
 use std::time::Instant;
@@ -21,6 +21,7 @@ use render::lod::{Bands, brick_distance};
 use render::{Mode, Offscreen, Resolution, Scene};
 
 use super::budget::Budgets;
+use super::gpu_ground::GpuGround;
 use super::path::{CameraPath, Keyframe};
 use super::report::CaveStill;
 use super::{Flight, ModePlan, draw, pass_stats, run_mode, write_png};
@@ -180,6 +181,18 @@ pub(super) fn fill(
     store: &mut BrickStore,
     position: [f64; 3],
 ) -> Result<(), Box<dyn Error>> {
+    fill_with(scene, store, position, None)
+}
+
+/// [`fill`], with the families that `ground`, the GPU, takes made there, and the rest of a round
+/// on the threads. A family of the GPU's is held as the game's loader holds it: its ground first,
+/// then the Plant passes, which the threads make.
+pub(super) fn fill_with(
+    scene: &mut Scene,
+    store: &mut BrickStore,
+    position: [f64; 3],
+    mut ground: Option<&mut GpuGround>,
+) -> Result<(), Box<dyn Error>> {
     // A heap, not a list sorted each round: the steep ground of generator 35 asks for so many
     // bricks that the sorts were most of the build.
     let mut pending = BinaryHeap::new();
@@ -194,8 +207,14 @@ pub(super) fn fill(
             asked += 1;
         }
         if pending.is_empty() && scene.waiting() == 0 {
+            let gpu = ground.map_or_else(String::new, |g| {
+                format!(
+                    " (the GPU so far: {} families, {} left to the processor)",
+                    g.made, g.left
+                )
+            });
             eprintln!(
-                "    filled {asked} bricks in {:.0} s: {making:.0} s making them, {holding:.0} s holding them",
+                "    filled {asked} bricks in {:.0} s: {making:.0} s making them, {holding:.0} s holding them{gpu}",
                 began.elapsed().as_secs_f64()
             );
             return Ok(());
@@ -209,20 +228,51 @@ pub(super) fn fill(
             done.push((level, coord));
         }
         let at = Instant::now();
+        let mut families = match &mut ground {
+            Some(ground) => ground.families(store, &done),
+            None => HashMap::new(),
+        };
         let made = {
             let store: &BrickStore = store;
             machine::par_map(&done, 1, machine::bulk_threads(), |&(level, coord)| {
+                if families.contains_key(&(level, coord)) {
+                    return None;
+                }
                 let skip = |c| store.holds(level - 1, c);
                 let bricks = children_with_solid(&*source, level, coord, skip);
                 // As the game's loader does: a brick made on demand has its water's entry too.
                 let water = children_water(&*source, level - 1, &bricks);
-                (bricks, water)
+                Some((bricks, water))
             })
         };
         making += at.elapsed().as_secs_f64();
         let at = Instant::now();
-        for (&(level, coord), (bricks, water)) in done.iter().zip(made) {
-            store.hold_children_with_water(level, coord, bricks, &water);
+        let mut plants = Vec::new();
+        for (&(level, coord), made) in done.iter().zip(made) {
+            if let Some((bricks, water)) = made {
+                store.hold_children_with_water(level, coord, bricks, &water);
+            } else if let Some(family) = families.remove(&(level, coord)) {
+                let jobs = store.hold_ground_children_with_water(
+                    level,
+                    coord,
+                    family.bricks,
+                    &family.water,
+                    &family.plants,
+                );
+                store.set_children_answers(level, coord, family.answers);
+                plants.extend(jobs.into_iter().map(|child| (level - 1, child)));
+            }
+        }
+        holding += at.elapsed().as_secs_f64();
+        let at = Instant::now();
+        let grown = machine::par_map(&plants, 1, machine::bulk_threads(), |&(level, coord)| {
+            let brick = source.plant_brick(level, coord);
+            (brick, level > 0 && source.solid_below(level, coord))
+        });
+        making += at.elapsed().as_secs_f64();
+        let at = Instant::now();
+        for (&(level, coord), (brick, solid)) in plants.iter().zip(grown) {
+            store.apply_plant(level, coord, brick, solid);
         }
         scene.arrive(store, &done)?;
         holding += at.elapsed().as_secs_f64();

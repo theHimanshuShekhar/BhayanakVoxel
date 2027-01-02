@@ -15,7 +15,8 @@ use crate::timing::Timings;
 use crate::tracer::{Plane, ReferenceOptions, Target, Tracer};
 use crate::upscale::Resolution;
 use crate::{
-    Result, RtBackend, RtChoice, finish_and_read, request_gpu_for, shared_instance, staging_buffer,
+    MEAN_TEXEL_BYTES, ReferenceExposure, ReferenceMean, Result, RtBackend, RtChoice,
+    finish_and_read, request_gpu_for, shared_instance, staging_buffer,
 };
 
 /// A half-precision float's value.
@@ -1675,6 +1676,124 @@ impl Offscreen {
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         Some(self.read_image(encoder, &texture, size))
+    }
+
+    /// [`Offscreen::reshow_reference`] with the exposure Primary has now. Primary's exposure takes
+    /// seconds to follow a sudden change of the light, and the Reference's own is settled at once:
+    /// compared with each its own, the two differ by the exposure and not by the light.
+    pub fn reshow_reference_as_primary(&mut self) -> Option<Image> {
+        self.take_primary_exposure();
+        self.reshow_reference()
+    }
+
+    /// Gives the Reference view the exposure that Primary has now.
+    fn take_primary_exposure(&mut self) {
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let primary = self.tracer.exposure_state(crate::post::Exposed::Primary);
+        let reference = self.tracer.exposure_state(crate::post::Exposed::Reference);
+        encoder.copy_buffer_to_buffer(primary, 0, reference, 0, primary.size());
+        self.queue.submit([encoder.finish()]);
+    }
+
+    /// Everything of this renderer that the Reference of `camera` is made of, bar the scene's
+    /// Voxels, as names and readable text (`client lookdev --test-set`, #828): two renderers that
+    /// say the same of the same Voxels draw the same mean.
+    pub fn reference_inputs(&mut self, camera: &Camera) -> Vec<(&'static str, String)> {
+        let sun = self.lit_sun(camera);
+        let mut inputs = self.tracer.reference_inputs(camera, &sun, &self.target);
+        inputs.push((
+            "adapter",
+            format!(
+                "{} ({}, {})",
+                self.info.name, self.info.backend, self.info.driver_info
+            ),
+        ));
+        inputs
+    }
+
+    /// The Reference view's mean as it stands, to be kept and shown again
+    /// ([`Offscreen::show_reference`]).
+    pub fn read_reference_mean(&mut self) -> ReferenceMean {
+        let (width, height) = self.target.reference_size();
+        let encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let texels = read_texture(
+            &self.device,
+            &self.queue,
+            encoder,
+            &self.target.reference_hdr().texture,
+            (width, height),
+            MEAN_TEXEL_BYTES,
+        );
+        ReferenceMean {
+            width,
+            height,
+            pre_exposure: self.tracer.reference_pre_exposure(),
+            texels,
+        }
+    }
+
+    /// Shows `mean` as the Reference view of `camera`, under the current [`Stages`](crate::Stages)
+    /// and the exposure `exposure` says, and reads it back. The samples drawn since are lost: the
+    /// image is `mean`'s. `None` if `mean` is not of this Reference's size.
+    pub fn show_reference(
+        &mut self,
+        camera: &Camera,
+        mean: &ReferenceMean,
+        exposure: ReferenceExposure,
+    ) -> Option<Image> {
+        let (width, height) = self.target.reference_size();
+        let bytes = width as usize * height as usize * MEAN_TEXEL_BYTES as usize;
+        if (mean.width, mean.height) != (width, height) || mean.texels.len() != bytes {
+            return None;
+        }
+        let sun = self.lit_sun(camera);
+        self.tracer.light_for_reference(camera, &sun);
+        self.tracer.set_reference_pre_exposure(mean.pre_exposure);
+        self.queue.write_texture(
+            self.target.reference_hdr().texture.as_image_copy(),
+            &mean.texels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * MEAN_TEXEL_BYTES),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        let first = match exposure {
+            ReferenceExposure::Metered => 0,
+            ReferenceExposure::Primary => {
+                self.take_primary_exposure();
+                crate::post::REFERENCE_METERED_UP_TO
+            }
+        };
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        self.profiler.begin_frame();
+        self.tracer.encode_reference_post(
+            &self.device,
+            &self.queue,
+            &mut self.profiler,
+            &mut encoder,
+            &self.target,
+            first,
+        );
+        self.profiler.resolve(&mut encoder);
+        self.queue.submit([encoder.finish()]);
+        self.profiler.collect(&self.device, true);
+        let texture = self.target.reference().texture.clone();
+        let encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        Some(self.read_image(encoder, &texture, (width, height)))
     }
 
     /// The most samples one dispatch of the Reference view may take at the size it is traced at

@@ -123,9 +123,9 @@ pub fn frame_name(n: u32) -> String {
 
 /// What the streaming did for a frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Streamed {
+pub(crate) struct Streamed {
     took: Duration,
-    settled: bool,
+    pub(crate) settled: bool,
     lag_voxels: f64,
     pending: usize,
     waiting: usize,
@@ -136,7 +136,7 @@ struct Streamed {
 const STEP: Duration = Duration::from_micros(16_667);
 
 /// Tells the world where the camera is and gives what it made to the GPU.
-fn follow(
+pub(crate) fn follow(
     world: &mut World,
     gpu: &mut Offscreen,
     position: V3,
@@ -152,7 +152,7 @@ fn follow(
 /// real-time bench's (`realtime.rs`, the catch-up after a flight): the scene is at the camera, no brick
 /// waits for the ones under it, and the soft misses, **counted now** for this camera and not as of
 /// the scene thread's last publish, are none.
-fn stream_to(
+pub(crate) fn stream_to(
     world: &mut World,
     gpu: &mut Offscreen,
     position: V3,

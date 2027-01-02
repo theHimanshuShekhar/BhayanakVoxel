@@ -197,6 +197,39 @@ A terrain or generator PR that moves the Spawn or the land around it reads the s
 
 `client flythrough PATH.toml` (a scripted camera, in the window or as offline PNG frames) and `client lookdev --at LAT,LON` / `--shots FILE` (look-dev shots by coordinates) are #364's tooling for the showcase video and for a look at any place. Nothing in them gates or is measured. How to record, the script's format and the commands for the 4090 are in `docs/showcase.md`.
 
+## The light test set
+
+`client lookdev --out RUN --test-set` (#828) draws the stills and clips agreed on #819, with scores, so that a later path tracer and denoiser can be compared with today's. It is test tooling: nothing in it gates, and it does not change what the game draws.
+
+- **The whole set:** `cargo run --release -p client -- lookdev --out RUN --test-set --label today`. The 20 stills are in `lighttest-stills.toml` and the 9 clips in `lighttest-clips.toml`. The scenes built by code are in `bins/client/src/bench/lookdev/scenes.rs`.
+- **The small set** (8 stills, clips 1, 2, 4 and 7): add `--small`.
+- **Some of it:** `--only room-night,dig-a-wall`. Runs into the same `RUN` add to it, if the commit and size are the same.
+- **A quick check:** `--size 640x360 --frames 30 --spp 16`. A clip is then drawn in 30 frames, its keys and events with it.
+- **Defaults:** 2560x1440, 256 samples a pixel for a Reference (4 times that in a cave, 16 times in the built rooms, hall and cave, but 4 times at the red wall, which stands in the open), the game's own levels of detail. `--d0-shift 2`, as the close shots used, builds a place sooner, but its scores do not compare with a run without it.
+- **What it writes:** `RUN/run.json`; `RUN/stills/<name>/` with `primary.png`, `reference.png` and `scores.json`; `RUN/clips/<name>/` with `clip.mp4`, `frames/`, `reference/` (five moments) and `scores.json`. The mp4 needs `ffmpeg` on PATH; without it only the frames are written.
+- **Scores:** lower is better. A clip has flicker, FLIP against the Reference at five moments, and settle time in milliseconds after a dig, a lamp or a clock jump. A clip's References are shown with the clip's own exposure at that moment, and the settle time is that of the light before the exposure, because the game's exposure takes seconds to follow a sudden change. GPU times are only meaningful on a machine with nothing else running.
+- **A moving block** changes Voxels as it crosses, because the renderer draws no moving body.
+
+### Kept References, and a run that can be stopped
+
+A Reference takes most of a run's time. Each one is kept as soon as it is drawn, so a stopped run loses only the one it was drawing.
+
+- **`--references DIR`**: the folder of kept References (default `RUN/references`). Give the same folder to later runs, and to runs with another `--out`, to use them again. The run prints `Reference: from the store` or `Reference: drawn, N s`.
+- **`--references-only N`**: draws at most N missing References of the picked stills and clips, and no pictures and no scores. It prints how many are still missing, and exits with code 0 when none are and with code 3 when some are. `0` only counts them. Each still and clip is still built, and a clip is played up to its moments, so use `--only` to pick a few.
+- **`--resume`**: leaves out the stills and clips that `--out` already holds finished from the same inputs (the same build of the client, flags and list entries; the marks are in `RUN/resume/`).
+
+Two commands do a run in steps. Repeat the first until it exits with code 0, then run the second:
+
+```
+client lookdev --out RUN --test-set --only dig-a-wall,cave-walk --references-only 1
+client lookdev --out RUN --test-set --only dig-a-wall,cave-walk --resume
+```
+
+- **An entry** is `NAME.ref` (the Reference's mean before exposure and tone mapping, 8 bytes a pixel: 29.5 MB at 2560x1440) and `NAME.json` (what it was drawn from, and the data's length and checksum). The whole set has 65 entries, about 1.9 GB. Nothing deletes an entry. A damaged or short one is reported and drawn again. A file ending in `.tmp-N` is what a stopped run left; it may be removed.
+- **An entry is used only if all of this is the same:** the still or the clip and frame, the scene or place, the camera, the size and the samples, the sun, Moon and time, the hashes of the Voxels and the water, the generator's version (a place of the Planet), the level-of-detail radius, the Material table, the Reference's shader sources, the GPU and its driver.
+- **What draws them again:** a change to the Reference's shaders, which include the parts that Primary shares (`common.wgsl`, `trace.wgsl`, `sky.wgsl` and the files joined to them), and a new GPU driver. A change to Primary's own shading, the light cache, the denoiser, the upscaler or the display transform does not.
+- **A normal run with every Reference kept** still plays each clip twice: the second time draws no samples, but brings the view to each moment to take the clip's exposure there.
+
 ## The look-dev tour
 
 `client lookdev --tour --out DIR` (#288) is the yardstick of the terrain build (`docs/terrain.md`, "The look-dev tour"). It is not a `client bench` mode: nothing in it gates, and nothing but its own time is measured. Every ticket that changes generation posts its sheet from the 4090.
@@ -208,3 +241,13 @@ A terrain or generator PR that moves the Spawn or the land around it reads the s
 - **The look.** The tour draws every ground shot with the game's own light, air, Camera exposure, curve and Grade (`docs/look.md`; #486 removed the tour's own haze settings). Only the orbit differs: it is shot at a fixed exposure with a dimmer sun and no bloom (`tour/shoot.rs`).
 - **Heights follow the relief.** The prototype's thresholds ("a range is 6 km", "a canyon is 800 m deep") are shares of the map's own peak, so they hold for today's 2 km relief and for the spec's 8 km.
 - **The place build** is on all the threads: the ring and the Guard (`Planet::crust_around`, `hold_guard`) and the scene's children (`caves::fill`, on `bulk_threads()`), as in #264. The sheet gives each shot's time.
+
+## Judging two versions of the light
+
+`client lookdev judge RUN1 RUN2 --out DIR [--seed N]` (#828) turns the output folders of two runs of the test set into one local page, `DIR/index.html`, on which you judge them by eye without knowing which is which. The rules are in #819. RUN1 is the older version. It draws nothing and needs no GPU.
+
+- **What a run folder holds.** `run.json` (`format` 1, `label`, `commit`, `adapter`, `size`, and the names in `stills` and `clips`), `stills/NAME/` (`primary.png`, `reference.png`, `scores.json`) and `clips/NAME/` (`frames/000000.png` and on, `reference/FRAME.png` at five moments, `clip.mp4` if there is one, `scores.json`). For every score, lower is better. The two runs must have the same items and sizes.
+- **The page** opens by double-click: no server and no outside links. It shows one item at a time as A and B, drawn at random for each item, with the Reference. Pick "A is better", "No difference" or "B is better", and add a note if you want. The keys are on the buttons; 1, 2 and 3 show A, B or the Reference in one spot; the mouse wheel zooms and a drag pans, the same in every picture. Your picks are kept across a reload where the browser allows it.
+- **Clips** play the video when both runs have one, and show the saved frame when paused. "Play frames, not video" plays the frames themselves, which have no video compression but can be slower than 60 a second.
+- **After the last item** (or "Finish now") the page shows which was which, the picks, scores and times, and the views to look at: a score more than 5% worse than the older version's, or a score that the newer version has no number for; and in `golden`, `sun`, `pit`, `room`, `water_shore`, `water_open` and `glossy`, a `flip` (or `flip_mean`) over 0.05. The page does not know how much two runs of the same build differ, so check a small excess with a second run. Save the result as JSON or Markdown.
+- **Disk space.** `DIR/judge-media` is a copy of every picture, video and frame, without their metadata: about the size of one run plus the other's pictures. The same `--seed` and runs give the same page.

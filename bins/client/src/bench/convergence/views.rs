@@ -702,7 +702,7 @@ pub fn pinned_world_views() -> [PinnedWorld; 3] {
             what: "a valley floor at 45 m after dark (midnight), lit by pinned emissive Voxels \
                    (crystal clusters, warm light blocks and glowing Plants) and the Moon light",
             scene_name: W,
-            from: [779812.3277503668, 1430783.7944061316, 1161135.988777071],
+            from: [779794.3998779084, 1430750.9007104705, 1161109.2942799812],
             to: [1112228.426918534, 1446131.0493103436, 1023605.0164755308],
             time_of_day: 0.0,
             emissive: true,

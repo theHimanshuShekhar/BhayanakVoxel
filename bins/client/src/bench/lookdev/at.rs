@@ -51,10 +51,20 @@ const MOON_BEARING: f64 = 25.0;
 const EYE_BELOW: f64 = 300.0;
 
 /// A shot, as the list or the flags say it.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Shot {
     pub name: Option<String>,
+    /// The plain words for a person (the test set, #828).
+    pub title: Option<String>,
+    /// A scene built by code, in place of a place of the Planet (the test set only).
+    pub scene: Option<super::scenes::Kind>,
+    /// In the test set's named small set.
+    #[serde(default)]
+    pub small: bool,
+    /// A view into or in a cave: its Reference takes more samples.
+    #[serde(default)]
+    pub cave: bool,
     #[serde(default)]
     pub at: Spot,
     #[serde(default)]
@@ -88,7 +98,7 @@ pub struct Shot {
 }
 
 impl Shot {
-    fn stamps(&self) -> Stamps {
+    pub(super) fn stamps(&self) -> Stamps {
         Stamps {
             lamps: self.lamps.clone(),
             cubes: self.cubes.clone(),
@@ -179,16 +189,7 @@ impl Request {
                         height: n.get(2).copied(),
                         ..Spot::default()
                     },
-                    look: Spot::default(),
-                    sun: None,
-                    time: None,
-                    moon: None,
-                    moon_bearing: None,
-                    lamps: Vec::new(),
-                    night: Night::default(),
-                    cubes: Vec::new(),
-                    tunnel: false,
-                    spawn: false,
+                    ..Shot::default()
                 });
             }
             "--at-brick" => {
@@ -200,16 +201,7 @@ impl Request {
                         height: n.get(3).copied(),
                         ..Spot::default()
                     },
-                    look: Spot::default(),
-                    sun: None,
-                    time: None,
-                    moon: None,
-                    moon_bearing: None,
-                    lamps: Vec::new(),
-                    night: Night::default(),
-                    cubes: Vec::new(),
-                    tunnel: false,
-                    spawn: false,
+                    ..Shot::default()
                 });
             }
             "--look" => {
@@ -335,7 +327,7 @@ fn sun(shot: &Shot) -> Sun {
 }
 
 /// The shot in the cave: the bench's still inside it, which looks away from the mouth.
-fn in_the_tunnel(shot: &Shot, cave: &caves::Site) -> Found {
+pub(super) fn in_the_tunnel(shot: &Shot, cave: &caves::Site) -> Found {
     let key = cave.stills[1].key;
     Found {
         note: "in the cave, the mouth behind".into(),
@@ -347,8 +339,19 @@ fn in_the_tunnel(shot: &Shot, cave: &caves::Site) -> Found {
     }
 }
 
+/// The shot found on `planet`: one at the Spawn stands there.
+pub(super) fn found_at(shot: &Shot, planet: &Planet, places: &dyn Places) -> Result<Found, String> {
+    if !shot.spawn {
+        return found(shot, places);
+    }
+    let (lat, lon) = script::lat_lon(unit(planet.spawn()));
+    let mut at_spawn = shot.clone();
+    (at_spawn.at.lat, at_spawn.at.lon) = (Some(lat), Some(lon));
+    found(&at_spawn, places)
+}
+
 /// The cameras of a shot's slow walk: the shot's own, then forward over the ground.
-fn walk(position: [f64; 3], target: [f64; 3]) -> Vec<render::Camera> {
+pub(super) fn walk(position: [f64; 3], target: [f64; 3]) -> Vec<render::Camera> {
     let up = unit(position);
     let look: [f64; 3] = std::array::from_fn(|a| target[a] - position[a]);
     let climb: f64 = (0..3).map(|a| look[a] * up[a]).sum();
@@ -402,16 +405,13 @@ pub fn draw_shots(options: &Options) -> Result<(PathBuf, Vec<String>), Box<dyn E
     for (n, shot) in shots.iter().enumerate() {
         let name = shot.name.clone().unwrap_or_else(|| format!("shot {n}"));
         let mut label = vec![(Tone::Heading, name.clone())];
-        let found = if shot.spawn {
-            let (lat, lon) = script::lat_lon(unit(planet.spawn()));
-            let mut at_spawn = shot.clone();
-            (at_spawn.at.lat, at_spawn.at.lon) = (Some(lat), Some(lon));
-            found(&at_spawn, &places)
-        } else if shot.tunnel {
+        let found = if shot.scene.is_some() {
+            Err("a built scene is drawn by --test-set".to_string())
+        } else if shot.tunnel && !shot.spawn {
             let cave = cave.get_or_insert_with(|| caves::find_site(&planet));
             Ok(in_the_tunnel(shot, cave))
         } else {
-            found(shot, &places)
+            found_at(shot, &planet, &places)
         };
         let image = match found {
             Ok(found) => {
@@ -428,6 +428,7 @@ pub fn draw_shots(options: &Options) -> Result<(PathBuf, Vec<String>), Box<dyn E
                         &Settings::of(options),
                         &shot.stamps(),
                         render::upscale::DEFAULT_SCALE,
+                        None,
                     )?;
                     let cameras = walk(found.camera.resolve(&world), found.target.resolve(&world));
                     let spp = if found.cave {
@@ -436,7 +437,10 @@ pub fn draw_shots(options: &Options) -> Result<(PathBuf, Vec<String>), Box<dyn E
                         options.spp
                     };
                     placed.gpu.set_keep_history(true);
-                    let (score, images) = close::shot(&mut placed.gpu, &name, &cameras, spp)?;
+                    let (score, images) =
+                        close::shot(&mut placed.gpu, &name, &cameras, spp, &mut |g, c, s| {
+                            Ok(g.render_reference(c, s))
+                        })?;
                     write_png(&dir.join("primary-settled.png"), &images.primary)?;
                     write_png(&dir.join("reference.png"), &images.reference)?;
                     write_png(&dir.join("walk.png"), &images.walk)?;

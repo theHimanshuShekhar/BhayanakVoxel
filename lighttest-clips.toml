@@ -1,0 +1,149 @@
+# The 9 clips of the light test set, as agreed on #819: 5 s each at 60 frames a second.
+#
+#   client lookdev --out RUN --test-set [--small] [--frames N]
+#
+# A part stands at a still of lighttest-stills.toml (`place`) or in a built scene (`scene`). A key's
+# `eye` is [right, up, back] metres: from the still's camera for a place, in scene metres for a
+# scene. `yaw` is degrees to the right, `pitch` degrees up. `--frames` draws the whole clip in that
+# many frames, its keys and events with it.
+
+[[clip]]
+name = "forest-walk"
+title = "Walk across the forest floor"
+small = true
+
+[[clip.part]]
+place = "forest-half-shade-noon"
+frames = 300
+linear = true
+keys = [
+  { frame = 0, eye = [0.0, 0.0, 0.0], yaw = 0.0, pitch = -18.0 },
+  { frame = 299, eye = [0.0, 0.0, -6.0], yaw = 0.0, pitch = -18.0 },
+]
+
+[[clip]]
+name = "forest-turn"
+title = "Turn fast by 180 degrees in the forest, then stop"
+small = true
+
+[[clip.part]]
+place = "forest-half-shade-noon"
+frames = 300
+keys = [
+  { frame = 0, eye = [0.0, 0.0, 0.0], yaw = 0.0, pitch = -8.0 },
+  { frame = 60, eye = [0.0, 0.0, 0.0], yaw = 0.0, pitch = -8.0 },
+  { frame = 90, eye = [0.0, 0.0, 0.0], yaw = 180.0, pitch = -8.0 },
+  { frame = 299, eye = [0.0, 0.0, 0.0], yaw = 180.0, pitch = -8.0 },
+]
+
+[[clip]]
+name = "cave-walk"
+title = "Walk into a cave from daylight"
+
+[[clip.part]]
+place = "cave-mouth-noon"
+frames = 300
+cave = true
+
+[[clip]]
+name = "dig-a-wall"
+title = "Dig through a wall so that light enters a dark room"
+small = true
+
+[[clip.part]]
+scene = "split-room"
+time = 0.5
+frames = 300
+keys = [
+  { frame = 0, eye = [-3.3, 1.5, 1.4], yaw = 65.6, pitch = -6.3 },
+]
+events = [
+  { kind = "dig", frame = 60, at = [0.0, 1.1, -0.1], radius = 8, label = "dig" },
+]
+
+[[clip]]
+name = "lamp-in-a-cave"
+title = "Put a lamp in a dark cave, then take it away"
+
+[[clip.part]]
+scene = "dark-cave"
+time = 0.0
+frames = 300
+keys = [
+  { frame = 0, eye = [1.8, 1.4, 1.7], yaw = -43.7, pitch = -17.4 },
+]
+events = [
+  { kind = "place", frame = 60, at = [0.0, -0.02, -0.3], radius = 2, material = "warm light", label = "place" },
+  { kind = "dig", frame = 180, at = [0.0, 0.245, -0.3], radius = 4, label = "remove" },
+]
+
+[[clip]]
+name = "noon-to-evening"
+title = "The World clock jumps from noon to evening on the meadow"
+
+[[clip.part]]
+place = "ground-cover-noon"
+time = 0.5
+frames = 300
+keys = [
+  { frame = 0, eye = [0.0, 0.0, 0.0], yaw = 0.0, pitch = -20.0 },
+]
+events = [
+  { kind = "time", frame = 60, time = 0.73, label = "clock" },
+]
+
+[[clip]]
+name = "block-crossing"
+title = "A block as big as a person crosses the meadow, then a lit room"
+small = true
+
+[[clip.part]]
+place = "ground-cover-noon"
+frames = 150
+keys = [
+  { frame = 0, eye = [0.0, 0.0, 0.0], yaw = 0.0, pitch = -12.0 },
+]
+events = [
+  { kind = "block", frame = 10, until = 140, from = [-2.5, 0.0, -4.0], to = [2.5, 0.0, -4.0], size = [0.6, 1.8, 0.4], material = "red cloth" },
+]
+
+[[clip.part]]
+scene = "window-room"
+time = 0.0
+frames = 150
+keys = [
+  { frame = 0, eye = [2.3, 1.6, 2.2], yaw = -44.0, pitch = -8.2 },
+]
+events = [
+  { kind = "block", frame = 10, until = 140, from = [-1.8, 0.0, -0.9], to = [1.6, 0.0, -0.4], size = [0.6, 1.8, 0.4], material = "red cloth" },
+]
+
+[[clip]]
+name = "lamp-hall-walk"
+title = "Walk through the hall with 300 lamps"
+
+[[clip.part]]
+scene = "lamp-hall"
+time = 0.0
+frames = 300
+linear = true
+keys = [
+  { frame = 0, eye = [0.0, 1.6, -1.0], yaw = 0.0, pitch = -2.0 },
+  { frame = 299, eye = [0.0, 1.6, -8.0], yaw = 0.0, pitch = -2.0 },
+]
+
+# The heights of a key follow the ground, not the trees: a test in testset/clips.rs holds the
+# forest's three clips out of them.
+[[clip]]
+name = "low-flight"
+title = "Fly fast and low over forest and hills as new ground appears"
+
+[[clip.part]]
+place = "forest-half-shade-noon"
+frames = 300
+stream = true
+linear = true
+keys = [
+  { frame = 0, eye = [0.0, 30.0, 0.0], yaw = 0.0, pitch = -12.0 },
+  { frame = 299, eye = [0.0, 30.0, -200.0], yaw = 0.0, pitch = -12.0 },
+]

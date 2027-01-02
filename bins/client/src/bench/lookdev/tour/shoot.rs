@@ -23,6 +23,7 @@ use super::sheet::{Row, Tone, contact_sheet};
 use super::world::{World, norm};
 use super::{Found, Report, Sun, find};
 use crate::bench::caves;
+use crate::bench::gpu_ground::GpuGround;
 use crate::bench::lookdev::run::{
     CAVE_SPP_FACTOR, Options, ring, settle_frames, sky_frame, still_settled, sun_at,
 };
@@ -80,7 +81,7 @@ pub struct Drawn {
 }
 
 /// What a place is built with.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Settings {
     pub size: (u32, u32),
     pub weather: render::Weather,
@@ -142,6 +143,7 @@ pub fn build(
         guard_first,
         settings,
         &Stamps::default(),
+        None,
     )
 }
 
@@ -153,14 +155,16 @@ pub struct Stamps {
     pub cubes: Vec<stamps::Cube>,
 }
 
-/// [`build`], with `put` stamped into the store.
-fn build_stamped(
+/// [`build`], with `put` stamped into the store and the ground made by `ground`, the GPU, where
+/// one is given ([`caves::fill_with`]).
+pub fn build_stamped(
     planet: &Planet,
     world: &World,
     found: &Found,
     guard_first: usize,
     settings: &Settings,
     put: &Stamps,
+    ground: Option<&mut GpuGround>,
 ) -> Result<(brick_store::BrickStore, render::Scene), Box<dyn Error>> {
     let size = settings.size;
     let d0 =
@@ -174,7 +178,7 @@ fn build_stamped(
         stamps::cubes(&mut store, from, to, &put.cubes)?;
     }
     let mut scene = crate::planet_scene(&store, site, Bands::with_d0(d0), planet.max_radius())?;
-    caves::fill(&mut scene, &mut store, site)?;
+    caves::fill_with(&mut scene, &mut store, site, ground)?;
     Ok((store, scene))
 }
 
@@ -188,7 +192,7 @@ pub fn place(
     settings: &Settings,
 ) -> Result<Placed, Box<dyn Error>> {
     let none = Stamps::default();
-    let (store, scene) = build_stamped(planet, world, found, guard_first, settings, &none)?;
+    let (store, scene) = build_stamped(planet, world, found, guard_first, settings, &none, None)?;
     set_up(planet, world, found, settings, 1.0, &store, &scene)
 }
 
@@ -208,6 +212,11 @@ struct BuildKey {
 }
 
 impl Builds {
+    /// The store and the scene of the place last built.
+    pub fn last_built(&self) -> Option<(&brick_store::BrickStore, &render::Scene)> {
+        self.last.as_ref().map(|(_, store, scene)| (store, scene))
+    }
+
     /// The place of `found` with `put` in it, traced at `scale` of the image's size.
     #[allow(clippy::too_many_arguments)]
     pub fn place(
@@ -219,6 +228,7 @@ impl Builds {
         settings: &Settings,
         put: &Stamps,
         scale: f32,
+        ground: Option<&mut GpuGround>,
     ) -> Result<Placed, Box<dyn Error>> {
         let key = BuildKey {
             site: found.site.resolve(world),
@@ -229,7 +239,8 @@ impl Builds {
         if !matches!(&self.last, Some((last, ..)) if *last == key) {
             // Let the old one go first: two places at once are a lot of memory.
             self.last = None;
-            let (store, scene) = build_stamped(planet, world, found, guard_first, settings, put)?;
+            let (store, scene) =
+                build_stamped(planet, world, found, guard_first, settings, put, ground)?;
             self.last = Some((key, store, scene));
         }
         let (_, store, scene) = self.last.as_ref().ok_or("a place was built")?;
@@ -243,8 +254,24 @@ pub fn camera_of(position: [f64; 3], target: [f64; 3]) -> render::Camera {
     CameraPath::new(vec![key, key]).radial().camera_at(0, 1)
 }
 
+/// The settings that every kept picture of the game is drawn with.
+pub fn dress(gpu: &mut Offscreen, settings: &Settings) {
+    gpu.set_flat_ambient(false);
+    gpu.set_denoise(render::Denoise::Full);
+    gpu.set_sharpening(render::SHARPENING);
+    // Kept pictures are of the machine's ceiling, not of what the controller made of this run's timings (#337).
+    gpu.pin_cloud_tier_to_machine();
+    gpu.pin_gi_rays_to_machine();
+    // The Primary image is under the Weather the flags say (#335): the clear sky unless asked.
+    gpu.set_weather(settings.weather);
+    gpu.set_water_time(settings.water_time);
+    gpu.set_water_wind(settings.water_wind);
+    gpu.pin_water_tier(settings.water_tier);
+    gpu.pin_specular_tier(settings.specular_tier);
+}
+
 /// The GPU with the scene of a place, set up as the game draws it.
-fn set_up(
+pub fn set_up(
     planet: &Planet,
     world: &World,
     found: &Found,
@@ -263,24 +290,13 @@ fn set_up(
     // The Reference at the output size, as the window's is (ADR 0005): an upscaled Primary is
     // scored against it pixel for pixel. At scale 1 the two sizes are the same.
     let mut gpu = Offscreen::with_full_reference(Resolution::scaled((w, h), scale), scene)?;
-    gpu.set_flat_ambient(false);
-    gpu.set_denoise(render::Denoise::Full);
-    gpu.set_sharpening(render::SHARPENING);
+    dress(&mut gpu, settings);
     gpu.set_planet_radius(planet.sea_radius());
-    // Kept pictures are of the machine's ceiling, not of what the controller made of this run's timings (#337).
-    gpu.pin_cloud_tier_to_machine();
-    gpu.pin_gi_rays_to_machine();
-    // The Primary image is under the Weather the flags say (#335): the clear sky unless asked.
-    gpu.set_weather(settings.weather);
     gpu.set_falls(&brick_store::nearest_fall_feet(
         position,
         planet.map().mist_falls(),
         &machine::profile(),
     ));
-    gpu.set_water_time(settings.water_time);
-    gpu.set_water_wind(settings.water_wind);
-    gpu.pin_water_tier(settings.water_tier);
-    gpu.pin_specular_tier(settings.specular_tier);
     gpu.set_look(look(found));
     gpu.set_stages(stages(found));
     let camera = camera_of(position, target);
@@ -347,6 +363,7 @@ pub fn draw(
         &Settings::of(options),
         put,
         1.0,
+        None,
     )?;
     eprintln!(
         "    place ready in {:.0} s; {}",

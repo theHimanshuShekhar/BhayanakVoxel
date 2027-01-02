@@ -1,0 +1,175 @@
+# The 20 stills of the light test set, as agreed on #819. Each is drawn beside its Reference and
+# scored:
+#
+#   client lookdev --out RUN --test-set
+#
+# `small = true` marks the 8 pictures of the small set (`--small`). The kept views stand where
+# lookdev-close.toml has them, except the rock face, the distant snow and the golden forest edge,
+# which were chosen on generator 45. Check the places again when GENERATOR_VERSION moves.
+
+# Ground cover: the meadow at the Spawn.
+[[shot]]
+name = "ground-cover-noon"
+title = "Meadow ground cover, noon"
+spawn = true
+at = { height = 2 }
+look = { bearing = 90, pitch = -35 }
+sun = 60
+
+[[shot]]
+name = "ground-cover-golden"
+title = "Meadow ground cover, golden hour"
+small = true
+spawn = true
+at = { height = 2 }
+look = { bearing = 90, pitch = -35 }
+sun = 8
+
+# Side faces of blocks in shade on open ground.
+[[shot]]
+name = "blocks-noon"
+title = "Blocks on the meadow, faces in shade, noon"
+spawn = true
+at = { height = 2 }
+look = { bearing = 0, pitch = -25 }
+sun = 60
+cubes = [
+  { material = "marble", at = [3.0, -1.1] },
+  { material = "steel", at = [3.0, 0.0] },
+  { material = "clear glass", at = [3.0, 1.1] },
+]
+
+[[shot]]
+name = "blocks-golden"
+title = "Blocks on the meadow, faces in shade, golden hour"
+spawn = true
+at = { height = 2 }
+look = { bearing = 0, pitch = -25 }
+sun = 8
+cubes = [
+  { material = "marble", at = [3.0, -1.1] },
+  { material = "steel", at = [3.0, 0.0] },
+  { material = "clear glass", at = [3.0, 1.1] },
+]
+
+# A rock face with overhangs and vines, in rolling lowland.
+[[shot]]
+name = "rock-face-noon"
+title = "Rock face, noon"
+small = true
+at = { lat = 8.39809, lon = -94.64872, height = 2 }
+look = { bearing = 285, pitch = 31 }
+sun = 60
+
+[[shot]]
+name = "rock-face-golden"
+title = "Rock face, golden hour"
+at = { lat = 8.39809, lon = -94.64872, height = 2 }
+look = { bearing = 285, pitch = 31 }
+sun = 8
+
+# A snow slope under a coastal summit 8 km off, lit by the Moon from behind the right shoulder.
+[[shot]]
+name = "distant-snow-night"
+title = "Distant snow under a full Moon, night"
+at = { lat = -34.89586, lon = 175.92759, height = 2 }
+look = { bearing = 277, pitch = 11 }
+time = 0.0
+moon_bearing = 140
+
+# The forest. The tour's forest floor, but for the golden hour of half shade, whose camera stands at
+# the edge of the forest by the Spawn: trees shade the ground on its left, the near ground is lit.
+[[shot]]
+name = "forest-half-shade-noon"
+title = "Forest floor half in shade, noon"
+at = { tour = "forest floor" }
+look = { bearing = 180, pitch = -8 }
+sun = 60
+
+[[shot]]
+name = "forest-half-shade-golden"
+title = "Forest edge, ground half in tree shade, golden hour"
+small = true
+at = { lat = 41.875126, lon = 13.841048, height = 2 }
+look = { bearing = 30, pitch = -15 }
+sun = 8
+
+[[shot]]
+name = "trunk-and-leaves-noon"
+title = "Trunk and leaves, noon"
+at = { tour = "forest floor" }
+look = { bearing = 0, pitch = -8 }
+sun = 60
+
+[[shot]]
+name = "trunk-and-leaves-golden"
+title = "Trunk and leaves, golden hour"
+at = { tour = "forest floor" }
+look = { bearing = 0, pitch = -8 }
+sun = 8
+
+[[shot]]
+name = "forest-deep-shade-noon"
+title = "Deep shade in the forest, noon"
+small = true
+at = { tour = "forest floor" }
+look = { bearing = 0, pitch = -45 }
+sun = 60
+
+[[shot]]
+name = "forest-deep-shade-golden"
+title = "Deep shade in the forest, golden hour"
+at = { tour = "forest floor" }
+look = { bearing = 180, pitch = -8 }
+sun = 8
+
+# A cave lit from its mouth by day.
+[[shot]]
+name = "cave-mouth-noon"
+title = "Cave lit from its mouth, noon"
+small = true
+tunnel = true
+sun = 60
+cave = true
+
+# Many small emitters.
+[[shot]]
+name = "crystal-cave-noon"
+title = "Crystal cave, noon"
+at = { tour = "crystal cave" }
+look = { tour = "crystal cave" }
+time = 0.5
+
+# Scenes built by code (bins/client/src/bench/lookdev/scenes.rs).
+[[shot]]
+name = "room-noon"
+title = "Room with a window and four lamps, noon"
+scene = "window-room"
+time = 0.5
+
+[[shot]]
+name = "room-night"
+title = "Room with a window and four lamps, night"
+small = true
+scene = "window-room"
+time = 0.0
+
+[[shot]]
+name = "red-wall-noon"
+title = "Red wall in the sun beside a white wall in the shade, noon"
+small = true
+scene = "red-wall"
+time = 0.5
+
+[[shot]]
+name = "leak-rooms-noon"
+title = "Lit room above a dark room with a thin floor, noon"
+scene = "leak-rooms"
+time = 0.5
+
+[[shot]]
+name = "lamp-hall-night"
+title = "Hall with 300 lamps, night"
+small = true
+scene = "lamp-hall"
+time = 0.0

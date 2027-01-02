@@ -256,7 +256,7 @@ pub struct GiReport {
 
 /// The mean luminance of an 8-bit RGBA image in linear light (Rec. 709 weights), which is the
 /// light itself where the display is the sRGB curve alone.
-pub(super) fn mean_luminance(image: &Image) -> f64 {
+pub fn mean_luminance(image: &Image) -> f64 {
     let l = |c: u8| f64::from(render::srgb_decode(f32::from(c) / 255.0));
     let pixels = image.rgba.as_chunks::<4>().0;
     let n = pixels.len() as f64;

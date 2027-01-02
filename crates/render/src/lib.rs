@@ -52,6 +52,7 @@ pub mod paging;
 pub mod post;
 mod profiler;
 pub mod reference;
+mod reference_mean;
 #[cfg(test)]
 mod sampling_tests;
 pub mod scene;
@@ -87,6 +88,7 @@ pub use offscreen::{
 pub use paging::ScenePaging;
 pub use post::{NormalBias, Stages};
 pub use profiler::Profiler;
+pub use reference_mean::{MEAN_TEXEL_BYTES, ReferenceExposure, ReferenceMean, fnv1a};
 pub use scene::{
     Lengths, PatchCopy, Rebuild, RingPatch, RingsFull, Room, Scene, SceneMemory, SceneUpdate,
     UploadCost,

@@ -162,6 +162,16 @@ pub fn boxes_paged(page_shift: u32, pages: u32) -> String {
     )
 }
 
+/// The sources whose text decides what the Reference's light is: its kernel, the atmosphere's
+/// tables, and on the hardware backend the ray queries and the pass that makes their boxes.
+pub fn reference_sources(hardware: bool) -> Vec<&'static str> {
+    let mut sources = vec![PATHTRACE, ATMOSPHERE];
+    if hardware {
+        sources.extend([TRACE_HW, include_str!("shaders/hw_boxes.wgsl")]);
+    }
+    sources
+}
+
 /// The way round a crash in lavapipe's driver, llvmpipe (#712), for its kernels only: no other
 /// driver is given a changed source. In Mesa 25.2.8 (LLVM 20.1.2, as CI has it) a kernel whose
 /// first use of a storage buffer is inside its branches and loops can reach that use through a
