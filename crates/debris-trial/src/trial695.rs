@@ -413,6 +413,23 @@ pub fn run_ten(planet: Arc<Planet>) {
             .collect();
         let fell = fall::fall(&field, &bodies, &frame, 20.0, 120.0);
         println!("\n### ten oaks, {name}: {count} parts each\n{fell}");
+        // How the ten lie at the end: the least and the most of each number over them.
+        let (mut wood, mut worst, mut points, mut parts_under) = ((f64::MAX, 0.0f64), 0.0f64, 0, 0);
+        for (body, &end) in bodies.iter().zip(&fell.end) {
+            let sink = fall::sink(&terrain, &frame, &field, &f.points, end, machine::threads());
+            wood = (wood.0.min(sink.wood_sunk), wood.1.max(sink.wood_sunk));
+            worst = worst.max(sink.wood_worst_cm);
+            points += sink.deep_wood;
+            let under = fall::under(&terrain, &frame, &field, &body.parts, end);
+            parts_under += fall::Under::over(&under.deepest);
+        }
+        println!(
+            "at the end, over the ten: wood in the ground {:.1} % to {:.1} %, worst {worst:.0} cm, {points} points more than {:.0} cm in; {parts_under} parts more than {:.0} cm under the ground",
+            wood.0 * 100.0,
+            wood.1 * 100.0,
+            fall::UNDER * 100.0,
+            fall::UNDER * 100.0
+        );
     }
 }
 
