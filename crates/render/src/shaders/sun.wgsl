@@ -40,16 +40,15 @@ fn camera_distance(ray: Ray, landed: Hit) -> f32 {
 // How much of the smooth ground's light `hit`, `distance` level-0 Voxels from the camera, takes in
 // place of its own Voxels': 0 where a level-0 Voxel is large on screen, 1 where it is small, at
 // any level of the hit. It is also 0 for a material that is not smooth, for water and for tree
-// leaves (which have rules of their own). `frame.jitter.z` is the height of the presented picture,
-// as `noise_fade` reads it.
+// leaves (which have rules of their own). `frame.jitter.w` is how many pixels of the presented
+// picture something one level-0 Voxel large covers one Voxel away: from the uniform, not from the
+// camera, which the `normals` pass does not bind.
 fn far_share_at(hit: Hit, distance: f32) -> f32 {
-    // How many output pixels something one level-0 Voxel large covers one Voxel away.
-    let scale = 1.0 / pixel_angle(u32(frame.jitter.z));
     if !is_smooth(hit.material) || is_water(hit.material)
         || (transmission(hit.material) > 0.0 && !is_ground_cover(hit.material)) {
         return 0.0;
     }
-    let pixels = scale / max(distance, 1e-6);
+    let pixels = frame.jitter.w / max(distance, 1e-6);
     return 1.0 - smoothstep(FAR_SUN_FULL, FAR_SUN_NONE, pixels);
 }
 

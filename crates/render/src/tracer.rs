@@ -342,7 +342,8 @@ struct FrameUniform {
     params: [u32; 4],
     /// Where in its pixel primary visibility traces; then the height in pixels of the presented
     /// picture ([`Resolution::output`], which the Materials' colour variation fades by, #791), and
-    /// one unused.
+    /// how many of those pixels something one level-0 Voxel large covers one Voxel away (what
+    /// `sun.wgsl` measures a Voxel's size on screen in, #806: its `normals` pass has no camera).
     jitter: [f32; 4],
     /// The local up of the camera (its `horizon_up`), that the sky is a gradient along, then one
     /// unused.
@@ -4611,7 +4612,12 @@ impl Tracer {
         let frame = FrameUniform {
             sun: key.light.uniform(),
             params: [sample_index, self.seed, self.debug_view.index(), batch],
-            jitter: [jitter[0], jitter[1], target.resolution.output.1 as f32, 0.0],
+            jitter: [
+                jitter[0],
+                jitter[1],
+                target.resolution.output.1 as f32,
+                (f64::from(target.resolution.output.1) / (2.0 * (camera.fov_y / 2.0).tan())) as f32,
+            ],
             look_up: {
                 let [x, y, z] = camera.horizon_up;
                 [x as f32, y as f32, z as f32, 0.0]
