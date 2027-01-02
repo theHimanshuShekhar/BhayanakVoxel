@@ -73,6 +73,10 @@ pub struct One {
     pub through_left: u64,
     /// With that flood the tree reads as still held.
     pub through_held: bool,
+    /// Of the tree's own Voxels, wood and leaf: those that a neighbour also claims, with the same
+    /// material. The tree that is felled first takes them.
+    pub shared: [u64; 2],
+    pub own: u64,
 }
 
 impl One {
@@ -160,6 +164,51 @@ fn flood(tree: &Masks, from: &Masks, gone: &Masks, frame: &Frame, radius: f64) -
         out.leftover += bits(m).filter(|&i| above(voxel(*c, i))).count() as u64;
     }
     out.leftover -= reached;
+    out
+}
+
+/// The tree's own Voxels that another tree claims with the same material: wood, then leaf.
+fn shared(
+    planet: &Planet,
+    s: &PlantSite,
+    claims: &[([i32; 3], fast::Claims)],
+    own: &Masks,
+    all: &[PlantSite],
+) -> [u64; 2] {
+    // For each brick, the Voxels that any neighbour claims too, so that two neighbours on one
+    // Voxel count once.
+    let mut both: FastMap<[i32; 3], VoxelMask> = FastMap::default();
+    for o in all {
+        if o.anchor == s.anchor || apart(o, s) >= o.width + s.width {
+            continue;
+        }
+        let tree = planet.proto_tree(false, o.anchor).expect("the neighbour");
+        let near = fast::near(&tree, 1);
+        for (c, claim) in claims {
+            let (Some(mine), Some(at)) = (own.0.get(c), near.find(*c)) else {
+                continue;
+            };
+            let skip: VoxelMask = std::array::from_fn(|z| !mine[z]);
+            for (material, theirs) in tree.claim_near(BrickCoord(*c), near.of(at), &skip) {
+                for (_, m) in claim.iter().filter(|(ours, _)| *ours == material) {
+                    let e = both.entry(*c).or_insert(EMPTY);
+                    for z in 0..8 {
+                        e[z] |= m[z] & theirs[z] & mine[z];
+                    }
+                }
+            }
+        }
+    }
+    let mut out = [0u64; 2];
+    for (c, claim) in claims {
+        let Some(b) = both.get(c) else {
+            continue;
+        };
+        for (material, m) in claim {
+            let n: u64 = (0..8).map(|z| u64::from((m[z] & b[z]).count_ones())).sum();
+            out[usize::from(is_leaf(*material))] += n;
+        }
+    }
     out
 }
 
@@ -320,6 +369,8 @@ pub fn one(planet: &Planet, terrain: &Planet, s: &PlantSite) -> One {
         alone_left,
         through_left,
         through_held: passed.stump || !passed.seeded,
+        shared: shared(planet, s, &claims, &own, &around_spawn(planet)),
+        own: own.voxels(),
     }
 }
 
@@ -406,6 +457,20 @@ pub fn run(planet: &Planet, count: usize) {
         "with a flood that may pass through places that others took: {} Voxels left over, worst tree {}",
         loose.iter().map(|o| o.through_left).sum::<u64>(),
         loose.iter().map(|o| o.through_left).max().unwrap_or(0)
+    );
+    let (wood, leaf) = out
+        .iter()
+        .fold((0, 0), |(w, l), o| (w + o.shared[0], l + o.shared[1]));
+    let all: u64 = out.iter().map(|o| o.own).sum();
+    let worst = out
+        .iter()
+        .map(|o| (o.shared[0] + o.shared[1]) as f64 / o.own.max(1) as f64)
+        .fold(0.0, f64::max);
+    println!(
+        "claimed by two trees with the same material, over all {} trees: {wood} wood and {leaf} leaf Voxels of {all} ({:.2} %); the worst tree {:.1} % of its own",
+        out.len(),
+        (wood + leaf) as f64 * 100.0 / all.max(1) as f64,
+        worst * 100.0
     );
     println!(
         "with that flood, trees that read as still held: {}",

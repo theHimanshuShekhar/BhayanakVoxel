@@ -7,7 +7,7 @@ use crate::scene::*;
 use crate::shapes::{self, Field, Part};
 use crate::{fast, picture};
 use brick_store::BrickCoord;
-use planet_gen::planet::{Planet, PlantSite};
+use planet_gen::planet::{Planet, PlantSite, ProtoTree};
 use rapier3d::prelude::*;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -140,7 +140,8 @@ struct Felled {
 }
 
 fn felled(planet: &Arc<Planet>, which: &str) -> Felled {
-    let workers = machine::threads();
+    // One thread is the caller's, which applies the ticks, as in the `job` command.
+    let workers = machine::threads().saturating_sub(1).max(1);
     let mut setup = setup(planet, which, workers, true);
     let r = job::run(
         planet.clone(),
@@ -203,7 +204,7 @@ fn felled(planet: &Arc<Planet>, which: &str) -> Felled {
 
 type Variant = (String, Vec<Part>);
 
-fn variants(planet: &Planet, f: &Felled, all: bool) -> Vec<Variant> {
+fn variants(planet: &Planet, f: &Felled, all: bool, ground: Option<&Field>) -> Vec<Variant> {
     let tree = planet
         .proto_tree(f.setup.spec.giant, f.setup.site.anchor)
         .expect("the tree");
@@ -220,10 +221,14 @@ fn variants(planet: &Planet, f: &Felled, all: bool) -> Vec<Variant> {
             shapes::limbs(&tree, frame, *least, false),
         ));
     }
+    out.push((
+        "capsules r0 with butt".into(),
+        recommended(&tree, f, ground),
+    ));
     for least in if all {
-        &[8.0, 4.0, 2.0][..]
+        &[8.0, 4.0, 2.0, 0.0][..]
     } else {
-        &[4.0][..]
+        &[4.0, 0.0][..]
     } {
         out.push((
             format!("limb boxes r{least}"),
@@ -245,6 +250,49 @@ fn variants(planet: &Planet, f: &Felled, all: bool) -> Vec<Variant> {
         !parts.is_empty()
     });
     out
+}
+
+/// The shape that the trial recommends: a capsule for every limb, and convex pieces round the
+/// butt.
+fn recommended(tree: &ProtoTree, f: &Felled, ground: Option<&Field>) -> Vec<Part> {
+    let frame = &f.setup.frame;
+    let wide = ((f.setup.spec.radius - 3.0) / M).max(0.1) as f32;
+    let mut out = shapes::limbs(tree, frame, 0.0, false);
+    out.extend(shapes::butt(&f.wood, frame, wide, ground));
+    out
+}
+
+/// Fells `which` with the recommended shape and lets it come to rest. Then gives how its parts
+/// lie against the ground, once for each of `lower`: the resting body moved that many metres
+/// down. None when it does not come to rest.
+#[cfg(test)]
+pub fn rest_under(planet: &Arc<Planet>, which: &str, lower: &[f32]) -> Option<Vec<fall::Under>> {
+    let f = felled(planet, which);
+    let terrain = planet.as_ref().clone().without_plants();
+    let frame = f.setup.frame;
+    let field = field(&terrain, &frame, f.height + 5.0);
+    let tree = planet
+        .proto_tree(f.setup.spec.giant, f.setup.site.anchor)
+        .expect("the tree");
+    let body = Falling {
+        parts: recommended(&tree, &f, Some(&field)),
+        sums: f.body.sums,
+        offset: Vector::ZERO,
+        way: flattest(&field, f.height),
+        trunk: ((f.setup.spec.radius - 3.0) / M).max(0.1) as f32,
+    };
+    let fell = fall::fall(&field, std::slice::from_ref(&body), &frame, 30.0, 300.0);
+    fell.rest_at?;
+    Some(
+        lower
+            .iter()
+            .map(|&down| {
+                let mut pose = fell.end[0];
+                pose.translation.y -= down;
+                fall::under(&terrain, &frame, &field, &body.parts, pose)
+            })
+            .collect(),
+    )
 }
 
 fn field(terrain: &Planet, frame: &Frame, half: f32) -> Field {
@@ -290,7 +338,7 @@ pub fn run_shapes(planet: Arc<Planet>, which: &str, only: Option<&str>, out: &st
     );
     let trunk = ((f.setup.spec.radius - 3.0) / M).max(0.1) as f32;
     std::fs::create_dir_all(out).expect("the folder for pictures");
-    for (name, parts) in variants(&planet, &f, true) {
+    for (name, parts) in variants(&planet, &f, true, Some(&field)) {
         if only.is_some_and(|o| !name.starts_with(o)) {
             continue;
         }
@@ -304,6 +352,13 @@ pub fn run_shapes(planet: Arc<Planet>, which: &str, only: Option<&str>, out: &st
         };
         let fell = fall::fall(&field, std::slice::from_ref(&body), &frame, 20.0, 90.0);
         println!("\n### {which}, {name}: {count} parts\n{fell}");
+        let stands = fall::under(&terrain, &frame, &field, &body.parts, Pose::IDENTITY);
+        println!(
+            "shape standing, before the push: any point of a part under the ground: worst {:+.2} m, {} more than {:.0} cm",
+            fall::Under::worst(&stands.deepest),
+            fall::Under::over(&stands.deepest),
+            fall::UNDER * 100.0
+        );
         let sink = fall::sink(
             &terrain,
             &frame,
@@ -313,6 +368,10 @@ pub fn run_shapes(planet: Arc<Planet>, which: &str, only: Option<&str>, out: &st
             machine::threads(),
         );
         println!("at rest: {sink}");
+        println!(
+            "shape at rest: {}",
+            fall::under(&terrain, &frame, &field, &body.parts, fell.end[0])
+        );
         let file = out.join(format!("{which}-{}.png", name.replace(' ', "-")));
         picture::draw(&file, &field, &body, &f.points, fell.half[0], fell.end[0]);
         println!("picture: {}", file.display());
@@ -337,7 +396,7 @@ pub fn run_ten(planet: Arc<Planet>) {
     println!("stumps {apart:.1} m apart, five in each of two rows");
     let field = field(&terrain, &frame, 2.5 * apart + f.height);
     let trunk = ((f.setup.spec.radius - 3.0) / M).max(0.1) as f32;
-    for (name, parts) in variants(&planet, &f, false) {
+    for (name, parts) in variants(&planet, &f, false, None) {
         let count = parts.len();
         let bodies: Vec<Falling> = (0..10)
             .map(|k| {

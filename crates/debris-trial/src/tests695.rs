@@ -1,6 +1,7 @@
 //! #695: the faster generator method and the felling job. These read the world map (see
 //! `run-695.sh` for `BHAYANAK_CACHE_DIR`), and build it when it is not there.
 
+use crate::fall::Under;
 use crate::fast;
 use crate::grid::*;
 use crate::job::{self, Body, Job, Outcome};
@@ -197,4 +198,19 @@ fn a_limb_behind_a_neighbours_places_goes_with_the_tree() {
         "left over: {} with the rule, {} without",
         counts.leftover, measured.leftover
     );
+}
+
+/// No limb at rest may be more than [`crate::fall::UNDER`] (20 cm) under the ground straight below it, nor
+/// inside the real ground's Voxels.
+#[test]
+fn no_limb_rests_more_than_20_cm_under_the_ground() {
+    for which in ["lone", "forest"] {
+        // As it rests, and moved 1 m down, to show that the check sees a sunk limb.
+        let under =
+            crate::trial695::rest_under(&PLANET, which, &[0.0, 1.0]).expect("comes to rest");
+        let (rests, sunk) = (&under[0], &under[1]);
+        assert_eq!(Under::over(&rests.deepest), 0, "{which}: {rests}");
+        assert_eq!(Under::over(&rests.in_voxels), 0, "{which}: {rests}");
+        assert!(Under::over(&sunk.deepest) > 0, "{which}: {sunk}");
+    }
 }

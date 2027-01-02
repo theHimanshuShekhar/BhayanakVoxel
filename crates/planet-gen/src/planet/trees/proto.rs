@@ -119,7 +119,7 @@ impl ProtoTree {
                 let middle = t.world_of_local(c);
                 let half: [f64; 3] = std::array::from_fn(|i| {
                     (0..3)
-                        .map(|j| (t.frame[j][i] * r[j]).powi(2))
+                        .map(|j| (t.frame[j][i] * r[j]) * (t.frame[j][i] * r[j]))
                         .sum::<f64>()
                         .sqrt()
                         + ROUNDING
@@ -143,7 +143,8 @@ impl ProtoTree {
                 let foot = t.world_of_local(base);
                 let apex = t.world_of_local(plus(base, [0.0, 0.0, 1.0], height));
                 let half: [f64; 3] = std::array::from_fn(|i| {
-                    radius * (t.frame[0][i].powi(2) + t.frame[1][i].powi(2)).sqrt() + ROUNDING
+                    radius * (t.frame[0][i] * t.frame[0][i] + t.frame[1][i] * t.frame[1][i]).sqrt()
+                        + ROUNDING
                 });
                 bricks(
                     std::array::from_fn(|a| (foot[a] - half[a]).min(apex[a] - ROUNDING)),

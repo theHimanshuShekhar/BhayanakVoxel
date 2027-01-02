@@ -11,6 +11,7 @@ const HIGH: usize = 640;
 struct Panel<'a> {
     pixels: &'a mut [u8],
     left: usize,
+    top: usize,
     /// Metres at the left and bottom edges, and pixels a metre.
     from: (f32, f32),
     scale: f32,
@@ -28,7 +29,7 @@ impl Panel<'_> {
 
     fn dot(&mut self, x: f32, y: f32, colour: [u8; 3]) {
         if x >= 0.0 && y >= 0.0 && (x as usize) < WIDE && (y as usize) < HIGH {
-            let at = (y as usize * 3 * WIDE + self.left + x as usize) * 3;
+            let at = ((self.top + y as usize) * 3 * WIDE + self.left + x as usize) * 3;
             self.pixels[at..at + 3].copy_from_slice(&colour);
         }
     }
@@ -102,9 +103,21 @@ impl Panel<'_> {
     }
 }
 
-/// Writes three panels to `path`: standing, half-way and at rest, seen from the side of the way
-/// that the tree is pushed. Brown is wood, green is leaves, red is the collision shape and black
-/// the ground.
+/// One pose's Voxels, moved.
+fn posed(points: &[Point], pose: Pose) -> Vec<(Vector, bool)> {
+    let stride = (points.len() / 300_000).max(1);
+    points
+        .iter()
+        .step_by(stride)
+        .map(|p| (pose.rotation * p.at + pose.translation, p.leaf))
+        .collect()
+}
+
+/// Writes six panels to `path`: standing, half-way and at rest; the upper row from the side of
+/// the way that the tree is pushed, the lower row from the end of it. A view flattens the third
+/// direction, so the ground is a band from its lowest to its highest under the tree's whole depth,
+/// with the ground under the view's middle line in black. Brown is wood and green is leaves; a
+/// Voxel below the ground straight under it is blue. Red is the collision shape.
 pub fn draw(
     path: &std::path::Path,
     field: &Field,
@@ -113,64 +126,94 @@ pub fn draw(
     half: Pose,
     end: Pose,
 ) {
-    let along = direction(body.way);
-    let height = points.iter().map(|p| p.at.y).fold(2.0f32, f32::max);
-    let spread = points
-        .iter()
-        .map(|p| p.at.dot(along).abs())
-        .fold(2.0f32, f32::max);
-    // From behind the stump to past the top of the tree when it lies.
-    let (low, high) = (-spread - 1.0, height + 2.0);
-    let scale = (WIDE as f32 / (high - low)).min(HIGH as f32 / (height * 1.35));
-    let mut pixels = vec![255u8; 3 * WIDE * HIGH * 3];
-    let standing = Pose::IDENTITY;
-    for (k, pose) in [standing, half, end].into_iter().enumerate() {
-        // A body starts at its offset.
-        let pose = if k == 0 {
-            Pose::from_parts(body.offset, Rotation::IDENTITY)
-        } else {
-            pose
-        };
-        let mut panel = Panel {
-            pixels: &mut pixels,
-            left: k * WIDE,
-            from: (body.offset.dot(along) + low, body.offset.y - height * 0.25),
-            scale,
-            along,
-        };
-        let stride = (points.len() / 300_000).max(1);
-        for leaf in [true, false] {
-            for p in points.iter().step_by(stride).filter(|p| p.leaf == leaf) {
-                let (x, y) = panel.place(pose.rotation * p.at + pose.translation);
-                panel.dot(x, y, if leaf { [110, 175, 90] } else { [120, 80, 45] });
+    let push = direction(body.way);
+    let side = Vector::Y.cross(push);
+    // A body starts at its offset.
+    let poses = [Pose::from_parts(body.offset, Rotation::IDENTITY), half, end];
+    let clouds: Vec<Vec<(Vector, bool)>> = poses.iter().map(|&p| posed(points, p)).collect();
+    // The ranges of the three directions over all poses, from the stump.
+    let range = |way: Vector| {
+        clouds
+            .iter()
+            .flatten()
+            .map(|(p, _)| (*p - body.offset).dot(way))
+            .fold((-2.0f32, 2.0f32), |(a, b), v| (a.min(v), b.max(v)))
+    };
+    let (low, high) = range(Vector::Y);
+    let mut pixels = vec![255u8; 3 * WIDE * 2 * HIGH * 3];
+    for (row, (along, deep)) in [(push, side), (side, push)].into_iter().enumerate() {
+        let (left, right) = range(along);
+        let (near, far) = range(deep);
+        let scale = (WIDE as f32 / (right - left + 2.0)).min(HIGH as f32 / (high - low + 3.0));
+        for (k, pose) in poses.into_iter().enumerate() {
+            let mut panel = Panel {
+                pixels: &mut pixels,
+                left: k * WIDE,
+                top: row * HIGH,
+                from: (
+                    body.offset.dot(along) + left - 1.0,
+                    body.offset.y + low - 2.0,
+                ),
+                scale,
+                along,
+            };
+            // The ground at `u` along the view and `w` into it, both from the stump.
+            let ground = |u: f32, w: f32| {
+                let at = body.offset + along * u + deep * w;
+                field.height(at.x, at.z)
+            };
+            for x in 0..WIDE {
+                let u = left - 1.0 + x as f32 / scale;
+                let (mut lowest, mut highest) = (f32::MAX, f32::MIN);
+                for i in 0..=64 {
+                    let h = ground(u, near + (far - near) * i as f32 / 64.0);
+                    (lowest, highest) = (lowest.min(h), highest.max(h));
+                }
+                let floor = panel.from.1;
+                let row_of = move |h: f32| HIGH as f32 - (h - floor) * scale;
+                let (top, bottom) = (row_of(highest), row_of(lowest));
+                let mut y = top.max(0.0);
+                while y <= bottom.min(HIGH as f32 - 1.0) {
+                    panel.dot(x as f32, y, [226, 210, 180]);
+                    y += 1.0;
+                }
+                panel.dot(x as f32, top, [150, 125, 85]);
+                panel.dot(x as f32, bottom, [150, 125, 85]);
+                let middle = row_of(ground(u, 0.0));
+                panel.dot(x as f32, middle, [0, 0, 0]);
+                panel.dot(x as f32, middle + 1.0, [0, 0, 0]);
             }
-        }
-        // The ground under the middle line.
-        for x in 0..WIDE {
-            let u = panel.from.0 + x as f32 / scale;
-            let p = along * u;
-            let flat = (
-                p.x + body.offset.x - along.x * body.offset.dot(along),
-                p.z + body.offset.z - along.z * body.offset.dot(along),
-            );
-            let y = HIGH as f32 - (field.height(flat.0, flat.1) - panel.from.1) * scale;
-            panel.dot(x as f32, y, [0, 0, 0]);
-            panel.dot(x as f32, y + 1.0, [0, 0, 0]);
-        }
-        let stump = (crate::scene::CUT_AT / crate::scene::M) as f32;
-        let side: Vec<Vector> = [(-1.0, 0.0), (1.0, 0.0), (1.0, stump), (-1.0, stump)]
-            .map(|(s, y)| body.offset + along * (s * body.trunk) + Vector::Y * y)
-            .to_vec();
-        panel.outline(&side, [0, 0, 0]);
-        for part in &body.parts {
-            panel.part(part, pose, [220, 30, 30]);
-        }
-        for y in 0..HIGH {
-            panel.dot(0.0, y as f32, [160, 160, 160]);
+            for leaf in [true, false] {
+                for &(p, _) in clouds[k].iter().filter(|c| c.1 == leaf) {
+                    let (x, y) = panel.place(p);
+                    let colour = if p.y < field.height(p.x, p.z) - 0.05 {
+                        [40, 90, 230]
+                    } else if leaf {
+                        [110, 175, 90]
+                    } else {
+                        [120, 80, 45]
+                    };
+                    panel.dot(x, y, colour);
+                }
+            }
+            let stump = (crate::scene::CUT_AT / crate::scene::M) as f32;
+            let outline: Vec<Vector> = [(-1.0, 0.0), (1.0, 0.0), (1.0, stump), (-1.0, stump)]
+                .map(|(s, y)| body.offset + along * (s * body.trunk) + Vector::Y * y)
+                .to_vec();
+            panel.outline(&outline, [0, 0, 0]);
+            for part in &body.parts {
+                panel.part(part, pose, [220, 30, 30]);
+            }
+            for y in 0..HIGH {
+                panel.dot(0.0, y as f32, [160, 160, 160]);
+            }
+            for x in 0..WIDE {
+                panel.dot(x as f32, 0.0, [160, 160, 160]);
+            }
         }
     }
     let file = std::io::BufWriter::new(std::fs::File::create(path).expect("the picture's file"));
-    let mut png = png::Encoder::new(file, (3 * WIDE) as u32, HIGH as u32);
+    let mut png = png::Encoder::new(file, (3 * WIDE) as u32, (2 * HIGH) as u32);
     png.set_color(png::ColorType::Rgb);
     png.set_depth(png::BitDepth::Eight);
     png.write_header()

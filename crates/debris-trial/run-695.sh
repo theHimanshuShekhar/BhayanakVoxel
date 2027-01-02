@@ -5,7 +5,8 @@
 #   flock -x /tmp/bvx-timing.lock crates/debris-trial/run-695.sh
 #
 # The script takes no lock itself. To leave the shared world map alone, put a copy of it in
-# target/trial-cache (used when it is there), or set BHAYANAK_CACHE_DIR.
+# target/trial-cache (used when it is there), or set BHAYANAK_CACHE_DIR. Each run ends with the
+# threads that it really used; BHAYANAK_THREADS=N holds the whole set to N.
 set -u
 cd "$(dirname "$0")/../.." || exit 1
 if [ -z "${BHAYANAK_CACHE_DIR:-}" ] && [ -d target/trial-cache ]; then
@@ -54,7 +55,8 @@ run 120 generator forest old
 run 600 generator giant old
 for which in lone forest giant; do
 	printf '\n## one CPU: generator %s\n' "$which" | tee -a "$out"
-	timeout 600 taskset -c 0 "$bin" generator "$which" old 2>&1 | tee -a "$out"
+	# The trial's own limit: the dev box's load manager overrides `taskset`.
+	BHAYANAK_THREADS=1 timeout 600 "$bin" generator "$which" old 2>&1 | tee -a "$out"
 done
 
 # 5. How far the ground's height-map is from the real ground.

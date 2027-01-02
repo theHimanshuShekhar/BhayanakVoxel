@@ -228,6 +228,30 @@ pub fn limbs(tree: &ProtoTree, frame: &Frame, least: f64, boxes: bool) -> Vec<Pa
     out
 }
 
+/// (d) Convex pieces round the butt: what the round ends of the capsules leave bare, where the
+/// root flare stands wider than the trunk. The wood from the cut up to as high as the butt is
+/// wide (`wide` metres round the axis), and only what stands over the ground, so that no piece
+/// starts inside a slope.
+pub fn butt(wood: &[[i32; 3]], frame: &Frame, wide: f32, ground: Option<&Field>) -> Vec<Part> {
+    let low = ((CUT_AT + CUT_THICK) / M) as f32;
+    let kept: Vec<[i32; 3]> = wood
+        .iter()
+        .copied()
+        .filter(|v| {
+            let p = to_local(frame, v.map(|c| f64::from(c) + 0.5));
+            p.y >= low
+                && p.y < low + wide.max(0.5)
+                && p.x.hypot(p.z) <= wide + 0.1
+                && ground.is_none_or(|g| p.y - 0.5 / M as f32 >= g.height(p.x, p.z))
+        })
+        .collect();
+    if kept.is_empty() {
+        return Vec::new();
+    }
+    // One slab: higher than any height asked for above.
+    hulls(&kept, frame, 1e4)
+}
+
 /// (b) Cells of `cell` Voxels that hold at least `least` wood Voxels, merged into boxes along x,
 /// then y, then z. A cell that reaches down into the stump (`stump` metres round the axis) is left
 /// out: it would jam the fall.

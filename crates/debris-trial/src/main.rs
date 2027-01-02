@@ -23,6 +23,7 @@ mod tests;
 mod tests695;
 mod timing;
 mod trial695;
+mod used;
 
 use brick_store::{BrickCoord, Material};
 use grid::*;
@@ -39,6 +40,7 @@ fn main() {
     let what = args.first().map_or("trees", String::as_str);
     let which = args.get(1).map_or("lone", String::as_str);
     println!("threads: {}", machine::threads());
+    let used = used::Used::start();
     let planet = planet();
     match what {
         "trees" => trees(&planet),
@@ -74,6 +76,7 @@ fn main() {
         "field" => trial695::run_field(&planet, which),
         _ => panic!("unknown command"),
     }
+    used.report();
 }
 
 fn describe(s: &planet_gen::planet::PlantSite) -> String {
